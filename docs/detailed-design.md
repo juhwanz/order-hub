@@ -12,6 +12,10 @@
 | | `SettingsReader` | 값을 읽으며 잘못된 항목 이름을 모음 |
 | | `ConfigException` | 설정 오류 |
 | | `LogFiles` | 로그를 콘솔과 함께 파일에도 남김 |
+| `eai.setup` | `FetchSettings` | 접속 API를 호출해 설정 파일을 만드는 별도 프로그램 |
+| | `ConnectionResponse` | 응답 JSON → 설정 항목과 샘플 XML |
+| | `ConnectionCipher` | 과제가 정한 방식의 복호화 |
+| | `SetupException` | 접속 정보를 받지 못한 오류 |
 | `eai.adapter.in` | `HttpApi` | 요청 분기, 본문 크기 제한, JSON 응답 |
 | | `ShipmentScheduler` | IF-03 주기 실행. 예외를 잡아 다음 실행을 지킴 |
 | `eai.flow` | `OrderFlow` | IF-01 |

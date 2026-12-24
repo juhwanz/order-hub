@@ -64,6 +64,7 @@ flowchart LR
 | `eai.history` | 단계별 결과 기록과 조회 | 모니터링 |
 | `eai.model` | 주문, 배송 데이터 | - |
 | `eai.config` | 프로필, 접속 정보, 주기 설정 | - |
+| `eai.setup` | 접속 정보 받기 도구. 주문 처리와 따로 한 번만 실행하며, 다른 패키지가 쓰지 않는다 | - |
 
 의존 방향: `adapter.out`이 `flow`의 인터페이스를 구현한다. `flow`는 `adapter`를 모른다. 객체는 `main`에서 만들어 연결한다.
 

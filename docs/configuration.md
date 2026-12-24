@@ -10,6 +10,32 @@
 
 파일은 UTF-8로 읽는다. 지원자 이름이 한글이기 때문이다.
 
+## 접속 정보 받기
+
+`secrets/provided.properties`를 만드는 도구다. **사용자만** 터미널에서 직접 실행한다. ([ADR-0013](adr/0013-fetch-settings-tool.md))
+
+```bash
+./gradlew build
+java -cp build/libs/order-hub.jar eai.setup.FetchSettings
+```
+
+1. 접속 API 주소, 이름, 전화번호, 이메일, API 계정을 입력한다. 과제 자료에 있는 값이며 어디에도 저장하지 않는다. 이름만 설정 파일의 `applicant.name`에 들어간다.
+2. 전화번호를 UTF-8 바이트로 바꿔 SHA-1로 해싱하고, 앞 16바이트를 AES 키로 쓴다. 전화번호는 API에 보낸 것과 `-`까지 같아야 한다.
+3. 접속 정보의 값마다 Base64로 디코딩한 뒤 AES-128(ECB, PKCS5Padding)로 푼다.
+4. `secrets/provided.properties`와 `secrets/sample-orders.xml`을 만든다. 샘플은 받은 바이트 그대로 저장한다.
+
+| 응답 | 안쪽 항목 | 설정 |
+| --- | --- | --- |
+| `APPLICANT_KEY` (암호화 안 됨) | - | `applicant.key` |
+| `ORDER_TB_CONN` | `URL`, `ID`, `PASSWORD` | `order.db.url`, `.user`, `.password` |
+| `SHIPMENT_TB_CONN` | `URL`, `ID`, `PASSWORD` | `shipment.db.url`, `.user`, `.password` |
+| `FTP_CONN` | `URL`, `PORT`, `ID`, `PASSWORD`, `PATH` | `ftp.host`, `.port`, `.user`, `.password`, `.directory` |
+| `SAMPLE_DATA` (Base64만) | - | `secrets/sample-orders.xml` |
+
+두 DB 응답에 있는 `TABLE`은 쓰지 않는다. 테이블 이름은 과제에 정해져 있다.
+
+두 파일 중 하나라도 이미 있으면 API를 부르지 않고 멈춘다. 실패하면 이유만 알려 주고, 받은 값은 화면에 출력하지 않는다.
+
 ## 프로필
 
 | 실행 | 읽는 파일 |

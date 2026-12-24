@@ -2,7 +2,7 @@
 
 쇼핑몰 주문을 받아 주문 DB, 회계 FTP, 운송 DB로 전달하는 EAI 방식의 주문 연계 프로그램이다. 시스템끼리 직접 연결하지 않고 이 프로그램이 허브 역할을 한다. 프레임워크 없이 순수 Java로 만든다.
 
-> 현재 상태: 프로젝트 뼈대, 로컬 환경, 이력 저장까지 구현. 프로그램은 아직 주문 DB, 운송 DB, FTP에 접속하지 않고, 설정을 읽고 이력 DB를 준비한 뒤 끝난다. 진행 상황은 [docs/plan.md](docs/plan.md)에 있다.
+> 현재 상태: 프로젝트 뼈대, 로컬 환경, 이력 저장, 접속 정보 받기 도구까지 구현. 프로그램은 아직 주문 DB, 운송 DB, FTP에 접속하지 않고, 설정을 읽고 이력 DB를 준비한 뒤 끝난다. 진행 상황은 [docs/plan.md](docs/plan.md)에 있다.
 
 ## 하는 일
 
@@ -37,7 +37,7 @@ export JAVA_HOME=$(/usr/libexec/java_home -v 21)
 java -jar build/libs/order-hub.jar       # 로컬 설정으로 실행
 ```
 
-`--profile=provided`는 제공 환경에 연결할 때만 쓴다. 설정 방법은 [설정과 실행 환경](docs/configuration.md)에 있다.
+`--profile=provided`는 제공 환경에 연결할 때만 쓴다. 접속 정보를 받아 복호화하는 도구와 설정 방법은 [설정과 실행 환경](docs/configuration.md)에 있다.
 
 ## 가정
 
