@@ -12,6 +12,8 @@
 | [0008](0008-accounting-file-on-request.md) | 회계 파일은 요청 API로 만든다 | 승인 |
 | [0009](0009-flush-history-to-disk.md) | 이력은 한 건마다 디스크에 쓴다 | 승인 |
 | [0010](0010-single-process-by-history-lock.md) | 이력 DB 파일 잠금으로 중복 실행을 막는다 | 승인 |
+| [0011](0011-local-environment-by-default.md) | 기본은 로컬 환경에서 실행하고 검증한다 | 승인 |
+| [0012](0012-record-unknown-result.md) | 결과를 알 수 없으면 실패로 보지 않고 따로 남긴다 | 승인 |
 
 ## 작성 규칙
 
