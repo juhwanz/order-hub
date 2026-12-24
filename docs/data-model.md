@@ -92,7 +92,7 @@ EUC-KR로 인코딩되어 있고, XML 선언과 최상위 태그가 없다. 주�
 | `ORDER_ID` | VARCHAR(100) | | 주문 ID. 요청 전체에 대한 기록이면 비움 |
 | `STEP` | VARCHAR(20) | O | 단계 이름 |
 | `RESULT` | VARCHAR(10) | O | `SUCCESS`, `FAIL`, `SKIP`, `UNKNOWN`(결과를 알 수 없음) |
-| `REF_VALUE` | VARCHAR(200) | | 본문 해시, 예약한 번호 범위(예: `A001~A063`), 파일명, 배송 ID, 제외된 상품의 `USER_ID/ITEM_ID` |
+| `REF_VALUE` | VARCHAR(200) | | 본문 해시, 예약한 번호 범위(예: `A001~A063`), 파일명, 배송 ID, 제외된 상품의 `USER_ID/ITEM_ID`, 잘못된 주문자의 `USER_ID` |
 | `MESSAGE` | VARCHAR(500) | | 실패 원인. 개인정보는 넣지 않음 |
 | `CREATED_AT` | TIMESTAMP | O | 처리 일시 |
 

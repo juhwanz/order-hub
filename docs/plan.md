@@ -9,7 +9,7 @@
 | 2 | 로컬 환경 | 주문용과 운송용 H2 DB를 따로 만들고, 테스트용 FTP와 가짜 샘플 준비. `docs/testing.md`의 로컬 환경 확인 통과 | 완료 |
 | 3 | 이력 기록 | `INTERFACE_HISTORY` 저장과 조회 | 완료 |
 | 3-1 | 접속 정보 받기 도구 | 가짜 API로 `FetchSettingsTest` 통과. 실제 실행은 9번 전에 사용자가 직접 한다 | 완료 |
-| 4-1 | IF-01 XML 읽기와 검증 | 가짜 샘플에서 정상 63건, 제외 7건, 상품 없는 주문자 4명. 인코딩, 깨진 XML, 맞지 않는 데이터 테스트 통과 | 대기 |
+| 4-1 | IF-01 XML 읽기와 검증 | 가짜 샘플에서 정상 63건, 제외 7건, 상품 없는 주문자 4명. 인코딩, 깨진 XML, 맞지 않는 데이터 테스트 통과 | 완료 |
 | 4-2 | IF-01 번호 예약과 저장 | 예약, 재전송, 강제 종료 테스트 통과. 3번에서 만든 이력 코드 변경 포함 | 대기 |
 | 4-3 | IF-01 `POST /orders` | HTTP로 IF-01 테스트 전체 통과. 요청 시간 제한과 종료 처리 포함 | 대기 |
 | 5 | IF-03 배송 전달 | IF-03 테스트 통과. 중단 복구와 동시 실행 포함 | 대기 |
@@ -39,7 +39,11 @@
   - `RequestState`와 `HistoryStore.findRequestState`를 없애고 `Reservation`, `findLastReservation`, `findLastReservedOrderId`로 교체
   - `H2HistoryStore`의 `FIND_REQUESTS` SQL과 `H2HistoryStoreTest`의 재전송 판단 테스트 교체. `RequestState`를 쓰는 강제 종료 테스트도 함께 고친다
   - 테이블 구조는 바꾸지 않는다
+- 4-1번에서 `OrderXmlParser.parse` → `OrderAssembler.assemble`까지 만들었다. `AssembledOrders.invalidHeaders`도 이력에 `VALIDATE / FAIL`로 남겨야 한다. 이력 기록과 HTTP 응답은 아직 없으므로 `docs/testing.md`의 IF-01 항목은 4-2, 4-3번에서 체크한다.
+- 4-3번이 끝나면 바로 **사용자가 직접** 실제 샘플을 로컬 프로그램(`local` 프로필)에 한 번 보내 63건 저장, 7건 제외, 상품 없는 주문자 4명인지 확인한다. 지금까지는 가짜 샘플로만 확인했다.
 - 4-2번에서 검토할 것(아직 정하지 않음): 번호만 예약하고 멈춘 요청은 `GET /history?result=UNKNOWN`에 나오지 않는다. 시작할 때 이런 요청을 찾아 `SAVE_ORDER / UNKNOWN`을 남길지 사용자에게 묻는다.
+- 4-2번에서 검토할 것(아직 정하지 않음): 이력은 한 건마다 디스크에 써서 약 5ms가 걸리고, 그동안 IF-01은 다른 요청을 받지 못한다. 샘플(약 80건)은 0.4초면 되지만, 5MB를 빈 `<ITEM/>`으로 채우면 제외 상품이 약 71만 건이라 1시간쯤 걸린다. 여러 건을 모아 한 번에 쓰거나 한 요청의 상품 수를 제한할지 사용자에게 묻는다.
+- 4-3번: 본문이 중간에 끊기면 `HttpServer`의 본문 읽기가 `IOException`을 던진다(Java 21.0.13에서 임시 코드로 확인). 이때 읽은 부분을 처리하지 않는다. 이유는 `docs/interfaces.md`의 "정해진 구조"에 있다.
 - 4-3번: HTTP 본문 시간 제한은 `sun.net.httpserver.maxReqTime`으로 된다. 임시 코드로 확인했다. 서버를 만들기 전에 넣어야 한다.
 - 4, 5번: 종료 기능을 만들 때 `shutdownNow()`를 쓰지 않는다. 이유는 `docs/detailed-design.md`의 "시작과 종료"에 있다.
 - Oracle 드라이버를 추가할 때: H2와 Oracle 모두 `META-INF/services/java.sql.Driver` 파일이 있어 `jar` 작업이 멈춘다(`build.gradle`에서 일부러 막았다). 두 드라이버를 모두 적은 파일 하나로 합친다.

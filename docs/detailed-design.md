@@ -25,11 +25,13 @@
 | | `StoreException`, `FileSendException` | 외부 접속 오류 |
 | `eai.adapter.out` | `JdbcOrderStore`, `JdbcShipmentStore` | JDBC 구현 |
 | | `FtpAccountingFileSender` | FTP 구현. 업로드 후 크기 확인까지 담당 |
-| `eai.transform` | `OrderXmlParser` | 본문 → 주문자와 상품 목록 |
-| | `OrderAssembler` | `USER_ID` 연결, 검증, 제외 목록 생성 |
+| `eai.transform` | `OrderXmlParser` | 본문 → 주문자와 상품 목록(`OrderXml`) |
+| | `OrderAssembler` | `USER_ID` 연결, 검증, 제외 목록 생성. 결과는 `AssembledOrders` |
+| | `InvalidXmlException` | 본문 전체를 읽을 수 없는 오류 |
 | | `OrderIdSequence` | 다음 `ORDER_ID` 계산 |
 | | `OrderCsvWriter` | 주문 목록 → CSV |
-| `eai.model` | `Order`, `Shipment` | 데이터 (`record`) |
+| `eai.model` | `OrderContent` | 번호를 받기 전의 주문 내용 6개 항목. 이미 저장된 주문과 비교할 때도 쓴다 |
+| | `Order`, `Shipment` | 데이터 (`record`) |
 | `eai.history` | `HistoryStore` | 이력 저장과 조회 인터페이스 |
 | | `H2HistoryStore` | H2 구현. 시작할 때 테이블 생성 |
 | | `HistoryEntry`, `Reservation`, `HistoryException` | 이력 한 줄, 같은 본문이 예약한 번호, 이력 DB 오류 |

@@ -6,7 +6,7 @@ import java.nio.charset.Charset;
  * 실제 샘플과 특징만 같은 가짜 주문 XML. 이름과 주소는 모두 만든 값이다.
  * 주문자 15명 중 4명은 상품이 없고, 상품 70건 중 7건은 주문자가 없다.
  */
-final class SampleOrders {
+public final class SampleOrders {
 
     static final int HEADERS = 15;
     static final int ITEMS = 70;
@@ -17,7 +17,7 @@ final class SampleOrders {
     private SampleOrders() {
     }
 
-    static byte[] eucKr() {
+    public static byte[] eucKr() {
         return xml().getBytes(Charset.forName("EUC-KR"));
     }
 
