@@ -7,12 +7,14 @@ repositories {
 }
 
 dependencies {
+    // 코드는 JDBC만 쓴다. 드라이버는 실행할 때만 필요하다.
+    runtimeOnly 'com.h2database:h2:2.6.260'
+
     testImplementation platform('org.junit:junit-bom:5.11.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 
-    // 제공 환경을 대신하는 로컬 DB와 FTP. 제출용 JAR에는 들어가지 않는다.
-    testImplementation 'com.h2database:h2:2.6.260'
+    // 제공 환경을 대신하는 테스트용 FTP와 그것을 확인할 클라이언트. 제출용 JAR에는 들어가지 않는다.
     testImplementation 'commons-net:commons-net:3.13.0'
     testImplementation 'org.mockftpserver:MockFtpServer:3.2.0'
 }
@@ -29,8 +31,15 @@ tasks.withType(JavaCompile).configureEach {
 
 jar {
     manifest {
-        attributes 'Main-Class': application.mainClass
+        // H2는 Java 버전마다 다른 클래스를 담고 있어 Multi-Release가 필요하다.
+        attributes 'Main-Class': application.mainClass, 'Multi-Release': true
     }
+    // JAR 하나만으로 실행되도록 라이브러리를 풀어 함께 넣는다.
+    from {
+        configurations.runtimeClasspath.collect { zipTree(it) }
+    }
+    // 같은 이름의 파일이 겹치면 빌드를 멈춘다. DB 드라이버 등록 파일이 조용히 빠지는 것을 막는다.
+    duplicatesStrategy = DuplicatesStrategy.FAIL
 }
 
 test {

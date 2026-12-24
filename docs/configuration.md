@@ -50,7 +50,7 @@ FTP는 수동(passive) 모드, 바이너리 전송, UTF-8 파일명으로 쓴다
 | --- | --- |
 | `./gradlew test` | 단위 테스트와 로컬 통합 테스트 |
 | `./gradlew runLocal` | 테스트용 FTP를 띄우고, 테이블을 준비한 뒤 `local` 프로필로 실행 |
-| `./gradlew build` | 실행할 수 있는 JAR 생성 |
+| `./gradlew build` | 실행할 수 있는 JAR 생성. 라이브러리를 포함한다 |
 
 `runLocal`은 가짜 주문 XML도 `data/local/sample-orders.xml`에 만든다. 테스트용 FTP는 제어 포트와 수동 모드 데이터 포트를 루프백에 연다. 새 파일 업로드와 목록 조회를 지원하며, 올린 파일은 종료 시 사라진다.
 

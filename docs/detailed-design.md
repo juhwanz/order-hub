@@ -11,6 +11,7 @@
 | | `Profile` | 실행 옵션을 해석해 읽을 파일을 정함 |
 | | `SettingsReader` | 값을 읽으며 잘못된 항목 이름을 모음 |
 | | `ConfigException` | 설정 오류 |
+| | `LogFiles` | 로그를 콘솔과 함께 파일에도 남김 |
 | `eai.adapter.in` | `HttpApi` | 요청 분기, 본문 크기 제한, JSON 응답 |
 | | `ShipmentScheduler` | IF-03 주기 실행. 예외를 잡아 다음 실행을 지킴 |
 | `eai.flow` | `OrderFlow` | IF-01 |
@@ -68,11 +69,13 @@ public interface HistoryStore {
     /** 같은 본문 해시의 모든 이전 요청을 보고 판단한다. */
     RequestState findRequestState(String bodyHash) throws HistoryException;
     List<HistoryEntry> findByOrderId(String orderId) throws HistoryException;
-    List<HistoryEntry> findByResult(String result, LocalDate date) throws HistoryException;
+    List<HistoryEntry> findByResult(HistoryEntry.Result result, LocalDate date) throws HistoryException;
 }
 ```
 
-`RequestState`: `NEW`(없음 또는 전부 실패), `COMPLETED`(하나라도 성공), `UNKNOWN`(결과가 `UNKNOWN`이거나 없는 요청이 있음). 성공과 불명확이 함께 있으면 `COMPLETED`다. 둘 다 409로 막는다. 본문 해시는 `RECEIVE` 기록에만 있으므로, 해시로 `TX_ID`를 찾은 뒤 그 `TX_ID`의 결과를 본다.
+`RequestState`는 상태와, 그 상태인 가장 최근 요청의 `TX_ID`를 담는다. 409 응답에 이전 거래 ID를 넣기 위해서다. 상태는 `NEW`(없음 또는 전부 실패), `COMPLETED`(하나라도 성공), `UNKNOWN`(결과가 `UNKNOWN`이거나 없는 요청이 있음). 성공과 불명확이 함께 있으면 `COMPLETED`다. 둘 다 409로 막는다. 본문 해시는 `RECEIVE` 기록에만 있으므로, 해시로 `TX_ID`를 찾은 뒤 그 `TX_ID`의 결과를 본다.
+
+`HistoryEntry`의 단계와 결과는 enum이다. 오타가 난 기록 때문에 재전송 판단이 틀리는 것을 막는다. `IF_ID`는 단계마다 하나로 정해져 있어 `Step`에서 얻는다.
 
 지원자 키는 저장소를 만들 때 한 번 넣는다. 메서드마다 받지 않으므로 조건을 빠뜨릴 수 없다.
 
@@ -154,7 +157,9 @@ CREATE INDEX IF NOT EXISTS IX_HISTORY_TX     ON INTERFACE_HISTORY (TX_ID);
 | 이력 DB | 작업마다 연결을 열고 닫음. 이와 별도로 연결 하나를 종료할 때까지 열어 둠 |
 | 프로그램 중복 실행 | 같은 이력 DB 파일은 한 프로세스만 열 수 있음. 두 번째 프로그램은 시작하지 못함 |
 
-이력 DB 연결 하나를 계속 열어 두는 이유: H2는 마지막 연결이 닫히면 DB를 닫고 파일 잠금도 푼다. 그 사이에 두 번째 프로그램이 시작할 수 있다. `AUTO_SERVER`는 여러 프로세스의 접속을 허용하므로 쓰지 않는다.
+이력 DB 연결 하나를 계속 열어 두는 이유: H2는 마지막 연결이 닫히면 DB를 닫고 파일 잠금도 푼다. 그 사이에 두 번째 프로그램이 시작할 수 있다. `AUTO_SERVER`는 여러 프로세스의 접속을 허용하므로 쓰지 않는다. ([ADR-0010](adr/0010-single-process-by-history-lock.md))
+
+이력을 한 건 저장할 때마다 `CHECKPOINT SYNC`를 실행한다. ([ADR-0009](adr/0009-flush-history-to-disk.md)) H2는 기본적으로 커밋한 내용을 파일에 조금 늦게 쓴다. 그 사이에 멈추면 IF-01의 시작 기록이 사라져 재전송을 막을 수 없다. 이 명령은 디스크에 실제로 쓸 때까지 기다리므로 정전에도 대비할 수 있다. 개발 PC에서 한 건에 약 5ms가 걸린다. 프로그램 강제 종료는 테스트로 확인했다. 정전은 디스크 쓰기를 요청하는 것까지만 확인했고, 디스크가 요청을 지키지 않거나 고장 나면 막을 수 없다.
 
 DB 시간 제한은 Oracle 드라이버의 접속 속성(`oracle.net.CONNECT_TIMEOUT`, `oracle.jdbc.ReadTimeout`)으로 건다. H2에는 넣지 않는다.
 
@@ -164,6 +169,8 @@ DB 시간 제한은 Oracle 드라이버의 접속 속성(`oracle.net.CONNECT_TIM
 
 종료: HTTP 서버와 스케줄러가 새 작업을 받지 않게 하고, 처리 중인 작업을 최대 30초 기다린 뒤 **이력 DB를 마지막에 닫는다.** H2는 기본적으로 종료 신호를 받으면 스스로 DB를 닫아 처리 중인 작업의 이력이 빠질 수 있으므로, 주소에 `DB_CLOSE_ON_EXIT=FALSE`를 넣는다.
 
+**작업 스레드를 중단시키지 않는다.** `shutdownNow()`나 `interrupt()`를 쓰지 않고 `shutdown()` 뒤에 기다린다. 이력을 쓰는 중에 중단 신호를 받으면 H2가 파일을 닫아 버려, 그 기록이 실패하고 중복 실행을 막는 파일 잠금도 풀린다(직접 확인함).
+
 ## 로그
 
-`java.util.logging`으로 콘솔과 `logs/` 파일에 남긴다. 거래 ID, 인터페이스, 단계, 결과, 걸린 시간을 적는다. 이름, 주소, 비밀번호, 요청 본문은 적지 않는다.
+`java.util.logging`으로 콘솔과 `logs/order-hub-번호.log`에 남긴다. 파일은 10MB마다 바꾸고 5개까지 보관한다. 로그 파일을 만들 수 없으면 시작하지 않는다. Java는 종료 신호를 받으면 로그부터 닫으므로, 마무리 작업의 로그가 남도록 `LogFiles`가 이를 막는다. 거래 ID, 인터페이스, 단계, 결과, 걸린 시간을 적는다. 이름, 주소, 비밀번호, 요청 본문은 적지 않는다.
