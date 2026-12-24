@@ -32,7 +32,7 @@
 | `eai.model` | `Order`, `Shipment` | 데이터 (`record`) |
 | `eai.history` | `HistoryStore` | 이력 저장과 조회 인터페이스 |
 | | `H2HistoryStore` | H2 구현. 시작할 때 테이블 생성 |
-| | `HistoryEntry`, `RequestState`, `HistoryException` | 이력 한 줄, 같은 본문의 이전 요청 상태, 이력 DB 오류 |
+| | `HistoryEntry`, `Reservation`, `HistoryException` | 이력 한 줄, 같은 본문이 예약한 번호, 이력 DB 오류 |
 
 ## 인터페이스
 
@@ -45,6 +45,8 @@ public interface StoreFactory<T extends AutoCloseable> {
 public interface OrderStore extends AutoCloseable {
     /** 내 주문 중 마지막 ORDER_ID. 없으면 빈 값. */
     Optional<String> findLastOrderId() throws StoreException;
+    /** 내 주문 중 번호가 범위 안에 있는 것. ORDER_ID 순서. 이전 시도에서 저장됐는지 비교할 때 쓴다. */
+    List<Order> findByIdRange(String firstOrderId, String lastOrderId) throws StoreException;
     /** 한 트랜잭션으로 모두 저장하고 커밋한다. 실패하면 모두 롤백한다. */
     void insertAll(List<Order> orders) throws StoreException;
     /** 내 주문 중 STATUS가 RECEIVED인 것. ORDER_ID 순서. */
@@ -70,14 +72,18 @@ public interface AccountingFileSender {
 
 public interface HistoryStore {
     void record(HistoryEntry entry) throws HistoryException;
-    /** 같은 본문 해시의 모든 이전 요청을 보고 판단한다. */
-    RequestState findRequestState(String bodyHash) throws HistoryException;
+    /** 같은 본문 해시의 마지막 번호 예약. 없으면 빈 값. */
+    Optional<Reservation> findLastReservation(String bodyHash) throws HistoryException;
+    /** 모든 요청을 통틀어 가장 큰 예약 번호. 없으면 빈 값. */
+    Optional<String> findLastReservedOrderId() throws HistoryException;
     List<HistoryEntry> findByOrderId(String orderId) throws HistoryException;
     List<HistoryEntry> findByResult(HistoryEntry.Result result, LocalDate date) throws HistoryException;
 }
 ```
 
-`RequestState`는 상태와, 그 상태인 가장 최근 요청의 `TX_ID`를 담는다. 409 응답에 이전 거래 ID를 넣기 위해서다. 상태는 `NEW`(없음 또는 전부 실패), `COMPLETED`(하나라도 성공), `UNKNOWN`(결과가 `UNKNOWN`이거나 없는 요청이 있음). 성공과 불명확이 함께 있으면 `COMPLETED`다. 둘 다 409로 막는다. 본문 해시는 `RECEIVE` 기록에만 있으므로, 해시로 `TX_ID`를 찾은 뒤 그 `TX_ID`의 결과를 본다.
+`Reservation`은 첫 번호, 마지막 번호, 끝났는지, 예약한 `TX_ID`를 담는다. 본문 해시는 `RECEIVE` 기록에만 있으므로 해시로 `TX_ID`를 찾은 뒤, 그중 마지막 `RESERVE_ID` 기록의 범위를 쓴다. 같은 해시와 같은 범위의 요청 중 하나라도 `ORDER_ID`가 빈 `SAVE_ORDER / SUCCESS`를 남겼으면 끝난 예약이다.
+
+번호 범위는 `A001~A063`처럼 길이가 같고 서로 겹치지 않는다. 그래서 가장 큰 예약 번호는 `RESERVE_ID` 기록의 `MAX(REF_VALUE)`에서 얻는다.
 
 `HistoryEntry`의 단계와 결과는 enum이다. 오타가 난 기록 때문에 재전송 판단이 틀리는 것을 막는다. `IF_ID`는 단계마다 하나로 정해져 있어 `Step`에서 얻는다.
 
@@ -90,7 +96,7 @@ public interface HistoryStore {
 | `kind` | 뜻 | IF-01 | IF-03 |
 | --- | --- | --- | --- |
 | `CONNECTION` | 접속 실패, 연결 끊김, 시간 초과 | 500 `ORDER_SAVE_FAILED` | 이번 실행 종료 |
-| `DUPLICATE_KEY` | PK 중복 | 번호를 다시 받아 최대 3회 | 저장된 내용이 다르면 `FAIL` |
+| `DUPLICATE_KEY` | PK 중복 | 예약 범위의 주문과 비교. 모두 같으면 저장된 것으로 보고, 다르면 500 `HISTORY_MISMATCH` | 저장된 내용이 다르면 `FAIL` |
 | `COMMIT_UNKNOWN` | 커밋 호출 중 오류 | `UNKNOWN` 기록 후 500 `RESULT_UNKNOWN` | `UNKNOWN` 기록 후 이번 실행 종료 |
 | `OTHER` | 그 밖의 DB 오류 | 500 `ORDER_SAVE_FAILED` | `FAIL` 기록 후 다음 주문 |
 
@@ -103,6 +109,9 @@ public interface HistoryStore {
 ```sql
 -- OrderStore
 SELECT MAX(ORDER_ID) FROM ORDER_TB WHERE APPLICANT_KEY = ?;
+
+SELECT ORDER_ID, USER_ID, ITEM_ID, NAME, ADDRESS, ITEM_NAME, PRICE, STATUS, CREATE_TIME
+FROM ORDER_TB WHERE APPLICANT_KEY = ? AND ORDER_ID BETWEEN ? AND ? ORDER BY ORDER_ID;
 
 INSERT INTO ORDER_TB
   (ORDER_ID, APPLICANT_KEY, USER_ID, ITEM_ID, NAME, ADDRESS, ITEM_NAME, PRICE, STATUS)
@@ -154,7 +163,7 @@ CREATE INDEX IF NOT EXISTS IX_HISTORY_TX     ON INTERFACE_HISTORY (TX_ID);
 
 | 작업 | 방식 |
 | --- | --- |
-| HTTP 요청 | 고정 크기 스레드 풀 |
+| HTTP 요청 | 고정 크기 스레드 풀. 본문을 30초 안에 받지 못하면 끊는다. 서버를 만들기 전에 시스템 속성 `sun.net.httpserver.maxReqTime`을 초 단위로 넣는다. 처리 중인 요청은 끊지 않는 것을 확인했다 |
 | IF-01 | `OrderFlow`의 잠금으로 한 번에 하나씩. 해시 확인부터 저장 이력까지 포함 |
 | IF-02 | `AccountingFlow`의 잠금으로 한 번에 하나씩. 파일명이 겹치지 않게 함 |
 | IF-03 | 전용 스레드 하나 |
@@ -171,7 +180,7 @@ DB 시간 제한은 Oracle 드라이버의 접속 속성(`oracle.net.CONNECT_TIM
 
 시작: 설정 검증 → 이력 테이블 준비 → 객체 연결 → HTTP 서버 → 스케줄러. 설정이 틀리거나 이력 DB를 열 수 없으면 시작하지 않는다. 주문 DB, 운송 DB, FTP는 시작할 때 접속되지 않아도 된다.
 
-종료: HTTP 서버와 스케줄러가 새 작업을 받지 않게 하고, 처리 중인 작업을 최대 30초 기다린 뒤 **이력 DB를 마지막에 닫는다.** H2는 기본적으로 종료 신호를 받으면 스스로 DB를 닫아 처리 중인 작업의 이력이 빠질 수 있으므로, 주소에 `DB_CLOSE_ON_EXIT=FALSE`를 넣는다.
+종료: HTTP 서버와 스케줄러가 새 작업을 받지 않게 하고, 처리 중인 작업을 최대 60초 기다린 뒤 **이력 DB를 마지막에 닫는다.** H2는 기본적으로 종료 신호를 받으면 스스로 DB를 닫아 처리 중인 작업의 이력이 빠질 수 있으므로, 주소에 `DB_CLOSE_ON_EXIT=FALSE`를 넣는다.
 
 **작업 스레드를 중단시키지 않는다.** `shutdownNow()`나 `interrupt()`를 쓰지 않고 `shutdown()` 뒤에 기다린다. 이력을 쓰는 중에 중단 신호를 받으면 H2가 파일을 닫아 버려, 그 기록이 실패하고 중복 실행을 막는 파일 잠금도 풀린다(직접 확인함).
 

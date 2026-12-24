@@ -80,7 +80,7 @@ EUC-KR로 인코딩되어 있고, XML 선언과 최상위 태그가 없다. 주�
 | `SHIPMENT_ID`, `ORDER_ID` | `ORDER_TB.ORDER_ID` |
 | `APPLICANT_KEY`, `ITEM_ID`, `ADDRESS` | `ORDER_TB`의 같은 컬럼 |
 
-`ORDER_ID`는 `A001`부터 `A999`, 다음은 `B001` 순서로 만들고 `Z999`까지 쓴다. 내 지원자 키의 마지막 번호 다음부터 부여한다. 남은 번호가 부족하면 하나도 저장하지 않고 오류로 처리한다.
+`ORDER_ID`는 `A001`부터 `A999`, 다음은 `B001` 순서로 만들고 `Z999`까지 쓴다. 저장하기 전에 번호 범위를 이력에 예약하고, 마지막으로 예약한 번호의 다음부터 부여한다. 저장에 실패한 번호는 비어 있을 수 있다. 남은 번호가 부족하면 하나도 저장하지 않고 오류로 처리한다. ([ADR-0014](adr/0014-reserve-order-ids.md))
 
 ## `INTERFACE_HISTORY`
 
@@ -92,7 +92,7 @@ EUC-KR로 인코딩되어 있고, XML 선언과 최상위 태그가 없다. 주�
 | `ORDER_ID` | VARCHAR(100) | | 주문 ID. 요청 전체에 대한 기록이면 비움 |
 | `STEP` | VARCHAR(20) | O | 단계 이름 |
 | `RESULT` | VARCHAR(10) | O | `SUCCESS`, `FAIL`, `SKIP`, `UNKNOWN`(결과를 알 수 없음) |
-| `REF_VALUE` | VARCHAR(200) | | 본문 해시, 저장하려던 번호 범위, 파일명, 배송 ID, 제외된 상품의 `USER_ID/ITEM_ID` |
+| `REF_VALUE` | VARCHAR(200) | | 본문 해시, 예약한 번호 범위(예: `A001~A063`), 파일명, 배송 ID, 제외된 상품의 `USER_ID/ITEM_ID` |
 | `MESSAGE` | VARCHAR(500) | | 실패 원인. 개인정보는 넣지 않음 |
 | `CREATED_AT` | TIMESTAMP | O | 처리 일시 |
 
@@ -100,6 +100,6 @@ EUC-KR로 인코딩되어 있고, XML 선언과 최상위 태그가 없다. 주�
 
 | 인터페이스 | `STEP` 순서 |
 | --- | --- |
-| IF-01 | `RECEIVE` → `VALIDATE` → `SAVE_ORDER` |
+| IF-01 | `RECEIVE` → `VALIDATE` → `RESERVE_ID` → `SAVE_ORDER` |
 | IF-02 | `CREATE_FILE` → `UPLOAD_FTP` |
 | IF-03 | `SAVE_SHIPMENT` → `UPDATE_STATUS` |

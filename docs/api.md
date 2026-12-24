@@ -4,7 +4,7 @@
 
 ## `POST /orders`
 
-주문 XML을 저장한다. 본문은 EUC-KR XML이다. 같은 XML을 일부러 다시 등록하려면 `POST /orders?force=true`로 보낸다. `force`는 `true`나 `false`만 받고, 생략하면 `false`다.
+주문 XML을 저장한다. 본문은 EUC-KR XML이다. 오류나 시간 초과로 결과를 모르면 **같은 XML을 그대로 다시 보낸다.** 같은 주문 번호로 이어서 처리하므로 중복되지 않는다. 저장이 끝난 XML을 일부러 새 주문으로 다시 등록하려면 `POST /orders?force=true`로 보낸다. `force`는 `true`나 `false`만 받고, 생략하면 `false`다.
 
 `201 Created`
 
@@ -24,12 +24,13 @@
 | 400 | `INVALID_XML` | XML을 읽을 수 없음 |
 | 400 | `NO_VALID_ITEM` | 저장할 상품이 없음. 응답에 `excluded`도 넣는다 |
 | 400 | `INVALID_PARAMETER` | `force` 값이 잘못됨 |
-| 409 | `DUPLICATE_REQUEST` | 이미 처리했거나 결과가 불확실한 같은 XML. 메시지에 이전 거래 ID와 상태를 넣는다 |
+| 409 | `DUPLICATE_REQUEST` | 저장이 끝난 같은 XML. 응답에 이전 거래 ID `previousTxId`와 기존 주문 번호 `orderIds`를 넣는다 |
 | 413 | `BODY_TOO_LARGE` | 본문이 5MB를 넘음 |
-| 500 | `ORDER_SAVE_FAILED` | DB 오류 또는 주문 번호가 3회 연속 겹침. 전부 롤백됨 |
+| 500 | `ORDER_SAVE_FAILED` | DB 오류. 전부 롤백됨. 같은 XML을 다시 보낸다 |
 | 500 | `ORDER_ID_EXHAUSTED` | 남은 주문 번호가 부족함. 하나도 저장하지 않음 |
-| 500 | `RESULT_UNKNOWN` | 커밋 결과를 알 수 없음. 메시지에 저장하려던 번호 범위를 넣는다 |
-| 503 | `HISTORY_UNAVAILABLE` | 이전 요청을 확인하거나 시작 이력을 남길 수 없어 처리하지 않음 |
+| 500 | `RESULT_UNKNOWN` | 저장됐는지 알 수 없음. 메시지에 예약한 번호 범위를 넣는다. 같은 XML을 다시 보낸다 |
+| 500 | `HISTORY_MISMATCH` | 이력과 `ORDER_TB`가 맞지 않아 저장하지 않음. 사람이 확인한다 |
+| 503 | `HISTORY_UNAVAILABLE` | 이전 요청을 확인하거나 시작 이력 또는 번호 예약을 남길 수 없어 처리하지 않음 |
 
 ## `POST /accounting-files`
 
