@@ -19,6 +19,7 @@
 | `eai.adapter.in` | `HttpApi` | 요청 분기, 본문 크기 제한, JSON 응답 |
 | | `ShipmentScheduler` | IF-03 주기 실행. 예외를 잡아 다음 실행을 지킴 |
 | `eai.flow` | `OrderFlow` | IF-01 |
+| | `OrderResult` | IF-01의 처리 결과. HTTP 상태 코드는 `HttpApi`가 정한다. 새로 저장했는지, 전에 저장된 것을 확인만 했는지도 담는다 |
 | | `AccountingFlow` | IF-02 |
 | | `ShipmentFlow` | IF-03 |
 | | `OrderStore`, `ShipmentStore`, `AccountingFileSender`, `StoreFactory` | 외부 접속용 인터페이스 |
@@ -74,6 +75,8 @@ public interface AccountingFileSender {
 
 public interface HistoryStore {
     void record(HistoryEntry entry) throws HistoryException;
+    /** 여러 줄을 전부 남기거나 전부 남기지 않는다. 디스크에는 한 번만 쓴다. */
+    void recordAll(List<HistoryEntry> entries) throws HistoryException;
     /** 같은 본문 해시의 마지막 번호 예약. 없으면 빈 값. */
     Optional<Reservation> findLastReservation(String bodyHash) throws HistoryException;
     /** 모든 요청을 통틀어 가장 큰 예약 번호. 없으면 빈 값. */
@@ -83,7 +86,7 @@ public interface HistoryStore {
 }
 ```
 
-`Reservation`은 첫 번호, 마지막 번호, 끝났는지, 예약한 `TX_ID`를 담는다. 본문 해시는 `RECEIVE` 기록에만 있으므로 해시로 `TX_ID`를 찾은 뒤, 그중 마지막 `RESERVE_ID` 기록의 범위를 쓴다. 같은 해시와 같은 범위의 요청 중 하나라도 `ORDER_ID`가 빈 `SAVE_ORDER / SUCCESS`를 남겼으면 끝난 예약이다.
+`Reservation`은 첫 번호, 마지막 번호, 끝났는지, 예약한 `TX_ID`를 담는다. 본문 해시는 `RECEIVE` 기록에만 있으므로 해시로 `TX_ID`를 찾은 뒤, 그중 마지막 `RESERVE_ID` 기록의 범위를 쓴다. 같은 범위(`REF_VALUE`)로 `ORDER_ID`가 빈 `SAVE_ORDER / SUCCESS`가 하나라도 있으면 끝난 예약이다. 본문이 다르면 범위가 겹치지 않으므로 해시는 다시 비교하지 않는다.
 
 번호 범위는 `A001~A063`처럼 길이가 같고 서로 겹치지 않는다. 그래서 가장 큰 예약 번호는 `RESERVE_ID` 기록의 `MAX(REF_VALUE)`에서 얻는다.
 
@@ -93,14 +96,16 @@ public interface HistoryStore {
 
 ## 오류 구분
 
-`StoreException`은 원인을 `kind`로 구분한다. DB마다 다른 오류 코드는 어댑터가 바꾼다.
+`StoreException`은 원인을 `kind`로 구분한다. DB마다 다른 오류 코드는 어댑터가 바꾼다. 드라이버의 오류 메시지에는 저장하려던 이름과 주소가 들어갈 수 있으므로, 원인 예외를 담지 않고 SQLState와 오류 코드만 옮긴다.
 
 | `kind` | 뜻 | IF-01 | IF-03 |
 | --- | --- | --- | --- |
 | `CONNECTION` | 접속 실패, 연결 끊김, 시간 초과 | 500 `ORDER_SAVE_FAILED` | 이번 실행 종료 |
-| `DUPLICATE_KEY` | PK 중복 | 예약 범위의 주문과 비교. 모두 같으면 저장된 것으로 보고, 다르면 500 `HISTORY_MISMATCH` | 저장된 내용이 다르면 `FAIL` |
+| `DUPLICATE_KEY` | PK 중복 | 예약 범위의 주문과 비교. 모두 같으면 저장된 것으로 보고, 다르면 500 `HISTORY_MISMATCH`. 비교할 주문을 조회하지 못하면 500 `RESULT_UNKNOWN` | 저장된 내용이 다르면 `FAIL` |
 | `COMMIT_UNKNOWN` | 커밋 호출 중 오류 | `UNKNOWN` 기록 후 500 `RESULT_UNKNOWN` | `UNKNOWN` 기록 후 이번 실행 종료 |
 | `OTHER` | 그 밖의 DB 오류 | 500 `ORDER_SAVE_FAILED` | `FAIL` 기록 후 다음 주문 |
+
+IF-01에서 끝나지 않은 예약이 있으면 `CONNECTION`과 `OTHER`도 `UNKNOWN` 기록 후 500 `RESULT_UNKNOWN`이다. 이전 시도에서 저장됐을 수 있기 때문이다.
 
 `FileSendException`은 `NOT_COMPLETED`(전송 전 실패, 파일이 없음, 크기가 다름. 재시도 가능)와 `UNKNOWN`(확인 불가, 재시도 안 함)으로 구분한다.
 
@@ -112,7 +117,7 @@ public interface HistoryStore {
 -- OrderStore
 SELECT MAX(ORDER_ID) FROM ORDER_TB WHERE APPLICANT_KEY = ?;
 
-SELECT ORDER_ID, USER_ID, ITEM_ID, NAME, ADDRESS, ITEM_NAME, PRICE, STATUS, CREATE_TIME
+SELECT ORDER_ID, USER_ID, ITEM_ID, NAME, ADDRESS, ITEM_NAME, PRICE
 FROM ORDER_TB WHERE APPLICANT_KEY = ? AND ORDER_ID BETWEEN ? AND ? ORDER BY ORDER_ID;
 
 INSERT INTO ORDER_TB
@@ -174,13 +179,15 @@ CREATE INDEX IF NOT EXISTS IX_HISTORY_TX     ON INTERFACE_HISTORY (TX_ID);
 
 이력 DB 연결 하나를 계속 열어 두는 이유: H2는 마지막 연결이 닫히면 DB를 닫고 파일 잠금도 푼다. 그 사이에 두 번째 프로그램이 시작할 수 있다. `AUTO_SERVER`는 여러 프로세스의 접속을 허용하므로 쓰지 않는다. ([ADR-0010](adr/0010-single-process-by-history-lock.md))
 
-이력을 한 건 저장할 때마다 `CHECKPOINT SYNC`를 실행한다. ([ADR-0009](adr/0009-flush-history-to-disk.md)) H2는 기본적으로 커밋한 내용을 파일에 조금 늦게 쓴다. 그 사이에 멈추면 IF-01의 시작 기록이 사라져 재전송을 막을 수 없다. 이 명령은 디스크에 실제로 쓸 때까지 기다리므로 정전에도 대비할 수 있다. 개발 PC에서 한 건에 약 5ms가 걸린다. 프로그램 강제 종료는 테스트로 확인했다. 정전은 디스크 쓰기를 요청하는 것까지만 확인했고, 디스크가 요청을 지키지 않거나 고장 나면 막을 수 없다.
+이력을 저장할 때마다 `CHECKPOINT SYNC`를 실행한다. 함께 남길 여러 건은 한 트랜잭션으로 저장하고 한 번만 실행한다. 건수에 한계가 없는 `VALIDATE`는 메모리가 부족해지지 않도록 1,000건씩 나눈다. ([ADR-0015](adr/0015-write-history-together.md)) H2는 기본적으로 커밋한 내용을 파일에 조금 늦게 쓴다. 그 사이에 멈추면 IF-01의 번호 예약이 사라져 같은 번호로 다시 저장할 수 없다. 이 명령은 디스크에 실제로 쓸 때까지 기다리므로 정전에도 대비할 수 있다. 개발 PC에서 한 번에 약 5ms가 걸린다. 프로그램 강제 종료는 테스트로 확인했다. 정전은 디스크 쓰기를 요청하는 것까지만 확인했고, 디스크가 요청을 지키지 않거나 고장 나면 막을 수 없다.
+
+`JdbcOrderStore`는 연결을 닫기 전에 항상 롤백한다. Oracle은 자동 커밋을 끈 연결을 그냥 닫으면 커밋하기 때문이다.
 
 DB 시간 제한은 Oracle 드라이버의 접속 속성(`oracle.net.CONNECT_TIMEOUT`, `oracle.jdbc.ReadTimeout`)으로 건다. H2에는 넣지 않는다.
 
 ## 시작과 종료
 
-시작: 설정 검증 → 이력 테이블 준비 → 객체 연결 → HTTP 서버 → 스케줄러. 설정이 틀리거나 이력 DB를 열 수 없으면 시작하지 않는다. 주문 DB, 운송 DB, FTP는 시작할 때 접속되지 않아도 된다.
+시작: 설정 검증 → 이력 테이블 준비 → 결과 없이 멈춘 예약을 `UNKNOWN`으로 기록 → 객체 연결 → HTTP 서버 → 스케줄러. 설정이 틀리거나 이력 DB를 열 수 없으면 시작하지 않는다. 주문 DB, 운송 DB, FTP는 시작할 때 접속되지 않아도 된다.
 
 종료: HTTP 서버와 스케줄러가 새 작업을 받지 않게 하고, 처리 중인 작업을 최대 60초 기다린 뒤 **이력 DB를 마지막에 닫는다.** H2는 기본적으로 종료 신호를 받으면 스스로 DB를 닫아 처리 중인 작업의 이력이 빠질 수 있으므로, 주소에 `DB_CLOSE_ON_EXIT=FALSE`를 넣는다.
 

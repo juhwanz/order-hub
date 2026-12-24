@@ -53,6 +53,20 @@ class OrderAssemblerTest {
         assertExcluded("ITEM_ID 값이 없습니다.", null, item("U1", "", "모자", "1"));
     }
 
+    /** 본문이 EUC-KR이어도 숫자 문자 참조로는 어떤 글자든 들어올 수 있다. */
+    @Test
+    void EUC_KR로_쓸_수_없는_글자가_있으면_제외한다() throws Exception {
+        String reason = "ITEM_NAME 값에 EUC-KR로 쓸 수 없는 글자가 있습니다.";
+        assertExcluded(reason, "I2", item("U1", "I2", "Caf&#233;", "1"));
+        assertExcluded(reason, "I2", item("U1", "I2", "&#128512;", "1"));
+        assertEquals("똠", assemble(HONG + item("U1", "I2", "&#46624;", "1")).orders().getFirst().itemName());
+
+        AssembledOrders badBuyer = assemble(header("U1", "Jos&#233;", "서울") + SHIRT);
+        assertEquals(List.of(), badBuyer.orders());
+        assertEquals("주문자 정보가 잘못되었습니다. NAME 값에 EUC-KR로 쓸 수 없는 글자가 있습니다.",
+                badBuyer.invalidHeaders().getFirst().reason());
+    }
+
     @Test
     void 길이는_글자가_아니라_UTF8_바이트로_센다() throws Exception {
         // 한글 한 글자는 3바이트다. 33글자와 영문 1글자가 정확히 100바이트다.

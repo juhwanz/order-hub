@@ -33,8 +33,7 @@ sequenceDiagram
         opt PK 중복
             F->>O: 예약 범위의 주문을 조회해 내용 비교
         end
-        F->>H: 주문마다 SAVE_ORDER / SUCCESS 또는 SKIP
-        F->>H: 요청 전체의 SAVE_ORDER / SUCCESS
+        F->>H: 주문마다 SAVE_ORDER / SUCCESS 또는 SKIP, 요청 전체의 SAVE_ORDER / SUCCESS (한 번에)
         F-->>C: 201 (주문 번호, 제외된 상품)
     end
 ```
@@ -46,7 +45,7 @@ sequenceDiagram
 5. 맞지 않는 데이터를 골라 이력에 남긴다.
 6. 번호 범위를 정하고 `RESERVE_ID / SUCCESS`로 남긴다. **이 기록에 실패하면 저장하지 않고 503으로 응답한다.** 기록이 없으면 다시 왔을 때 같은 번호를 줄 수 없기 때문이다.
 7. 정상 상품을 한 트랜잭션으로 저장한다. 상품은 XML에 나온 순서대로 번호를 받는다.
-8. 주문마다 `SAVE_ORDER / SUCCESS`를 남기고, 마지막에 `ORDER_ID`를 비운 요청 전체의 `SAVE_ORDER / SUCCESS`를 남긴 뒤 응답한다. **이 마지막 한 줄이 있어야 끝난 예약이다.**
+8. 주문마다의 `SAVE_ORDER / SUCCESS`와 `ORDER_ID`를 비운 요청 전체의 `SAVE_ORDER / SUCCESS`를 한 트랜잭션으로 남긴 뒤 응답한다. 요청 전체의 기록에는 예약한 번호 범위를 적는다. **이 한 줄이 있어야 끝난 예약이다.** ([ADR-0015](adr/0015-write-history-together.md))
 
 한 프로세스 안에서 IF-01은 한 번에 하나씩 처리한다. 같은 XML이 동시에 들어와도 한 번만 저장하기 위해서다.
 
@@ -74,15 +73,16 @@ UTF-8로 보낸 한글은 글자 수가 짝수면 MS949로도 오류 없이 읽�
 | --- | --- | --- |
 | 주문자가 없는 상품 | 그 상품만 제외 | `VALIDATE / FAIL` |
 | `ITEM`의 항목이 없거나, 비었거나, 두 번 나오거나, UTF-8 기준 100바이트를 넘음 | 그 상품만 제외 | `VALIDATE / FAIL` |
+| `ITEM`의 항목에 MS949로 쓸 수 없는 글자가 있음 (`&#233;` 같은 숫자 문자 참조로 들어옴) | 그 상품만 제외. DB가 다른 글자로 바꿔 저장하면 고칠 수 없다 | `VALIDATE / FAIL` |
 | `HEADER`의 항목이 위와 같이 잘못됨 | 그 주문자의 상품 모두 제외 | `VALIDATE / FAIL` |
 | `PRICE`가 0 이상의 정수가 아님 | 그 상품만 제외 | `VALIDATE / FAIL` |
 | 같은 `USER_ID`의 `HEADER`가 내용이 다르게 여러 개 | 그 주문자의 상품 모두 제외 | `VALIDATE / FAIL` |
 | 같은 `USER_ID`의 `HEADER`가 내용까지 같음 | 하나로 봄 | 남기지 않음 |
 | 같은 주문자와 상품이 여러 번 나옴 | 각각 다른 주문으로 저장 | 남기지 않음 |
 | 상품이 없는 정상 주문자 (상품이 모두 제외된 주문자는 해당하지 않음) | 저장할 주문 없음 | `VALIDATE / SKIP` |
-| 저장할 상품이 하나도 없음 | 400. 번호를 예약하지 않는다 | `SAVE_ORDER / FAIL` |
+| 저장할 상품이 하나도 없음 | 400. 번호를 예약하지 않는다. 단, 끝나지 않은 예약이 있으면 `HISTORY_MISMATCH`(`force=true`면 400) | `SAVE_ORDER / FAIL` |
 
-한 상품에 문제가 여러 개면 처음 찾은 이유 하나만 남긴다.
+한 상품에 문제가 여러 개면 처음 찾은 이유 하나만 남긴다. `USER_ID`나 `ITEM_ID`를 알 수 없으면 이력의 `USER_ID/ITEM_ID`에서 그 자리를 비운다.
 
 주문자 정보가 잘못되면 제외된 상품마다 남기는 것과 별도로 그 주문자에 대해서도 `VALIDATE / FAIL`을 한 줄 남긴다. 상품이 없어도 남긴다. `HEADER`의 `USER_ID`를 알 수 없으면 상품과 연결할 수 없으므로, 상품은 주문자가 없는 것으로 제외되고 원인은 이 기록에서 찾는다.
 
@@ -101,20 +101,28 @@ UTF-8로 보낸 한글은 글자 수가 짝수면 MS949로도 오류 없이 읽�
 - 새 번호는 **마지막으로 예약한 번호의 다음**부터다. 저장에 실패해 비어 있는 번호도 다른 XML에 주지 않는다.
 - 새 번호를 정하기 전에 `ORDER_TB`의 내 마지막 번호와 이력의 마지막 예약 번호를 비교한다. 항상 예약을 먼저 하므로 **`ORDER_TB`가 더 크면 이력이 지워졌거나 다른 곳에서 프로그램이 돌고 있다는 뜻이다.** 저장하지 않고 `HISTORY_MISMATCH`로 응답한다.
 - `Z999`까지 남은 번호가 부족하면 예약도 저장도 하지 않는다.
-- 끝나지 않은 예약의 번호 개수와 이번에 저장할 상품 수가 다르면 저장하지 않고 `HISTORY_MISMATCH`로 응답한다. 검증 코드가 바뀐 경우다.
+- 끝나지 않은 예약의 번호 개수와 이번에 저장할 상품 수가 다르면 저장하지 않고 `HISTORY_MISMATCH`로 응답한다. 상품이 0건이어도 같다. 검증 코드가 바뀐 경우다.
 
 ### 저장 결과
 
 | 저장 결과 | 이력 | 응답 |
 | --- | --- | --- |
 | 커밋 성공 | `SAVE_ORDER / SUCCESS` | 201 |
-| PK 중복. 예약 범위의 주문이 모두 있고 내용도 같음 (이전 시도에서 저장됨) | 주문마다 `SAVE_ORDER / SKIP`, 요청 전체는 `SAVE_ORDER / SUCCESS` | 201 |
+| PK 중복. 예약 범위의 주문이 모두 있고 내용도 같음 (이전 시도에서 저장됨) | 주문마다 `SAVE_ORDER / SKIP`, 요청 전체는 `SAVE_ORDER / SUCCESS` | 201. `alreadySaved`를 `true`로 해 새로 저장한 것과 구분한다 |
 | PK 중복. 하나라도 없거나 내용이 다름 | `SAVE_ORDER / FAIL` | 500 `HISTORY_MISMATCH`. `force=true`면 응답하지 않고 새 번호를 예약해 한 번 더 저장 |
+| PK 중복인데 예약 범위의 주문을 조회하지 못함 | `SAVE_ORDER / UNKNOWN` | 500 `RESULT_UNKNOWN` |
 | 커밋 전에 실패가 확실함 | `SAVE_ORDER / FAIL` | 500 `ORDER_SAVE_FAILED` |
 | 커밋 도중 연결이 끊김, 또는 예약한 뒤 예상하지 못한 예외 | `SAVE_ORDER / UNKNOWN` | 500 `RESULT_UNKNOWN` |
 | 예약하기 전에 예상하지 못한 예외 | `SAVE_ORDER / FAIL` | 500 `INTERNAL_ERROR` |
 
 내용은 `USER_ID`, `ITEM_ID`, `NAME`, `ADDRESS`, `ITEM_NAME`, `PRICE`를 비교한다. `STATUS`와 `CREATE_TIME`은 저장한 뒤에 정해지거나 바뀌므로 비교하지 않는다. 이력에는 다른 컬럼의 이름만 적는다.
+
+끝나지 않은 예약이 있는 XML은 이전 시도에서 이미 저장됐을 수 있다. 이때 저장되지 않았다고 답하면 보낸 쪽이 XML을 고쳐 다시 보내 중복될 수 있으므로, 이번 시도의 실패가 확실해도 다르게 응답한다.
+
+| 끝나지 않은 예약이 있을 때 | 이력 | 응답 |
+| --- | --- | --- |
+| XML을 읽을 수 없거나 저장할 상품이 없음 | `SAVE_ORDER / FAIL` | 500 `HISTORY_MISMATCH`. `force=true`면 400 |
+| DB 오류나 예상하지 못한 예외 | `SAVE_ORDER / UNKNOWN` | 500 `RESULT_UNKNOWN` |
 
 `FAIL`과 `UNKNOWN`은 원인을 알기 위한 구분이다. 중복을 막는 판단에는 쓰지 않는다. **`HISTORY_MISMATCH`가 아니면 같은 XML을 그대로 다시 보내면 된다.**
 
@@ -253,7 +261,11 @@ sequenceDiagram
 
 ## 이력 저장이 실패했을 때
 
-IF-01의 `RECEIVE`와 `RESERVE_ID` 기록을 빼고는 본 업무를 계속하고 로그 파일에 남긴다. IF-01의 마지막 `SAVE_ORDER / SUCCESS`가 빠지면 같은 XML이 다시 왔을 때 PK 중복으로 확인하고 끝낸다. 최종 상태는 `ORDER_TB.STATUS`로 판단한다.
+IF-01의 `RECEIVE`와 `RESERVE_ID` 기록을 빼고는 본 업무를 계속하고 로그 파일에 남긴다. IF-01의 마지막 `SAVE_ORDER / SUCCESS`가 빠지면 같은 XML이 다시 왔을 때 PK 중복으로 확인하고 끝낸다.
+
+번호를 예약했지만 결과를 남기지 못한 요청은 다음에 프로그램을 시작할 때 `SAVE_ORDER / UNKNOWN`으로 남긴다. 그래야 같은 XML이 다시 오지 않아도 `GET /history?result=UNKNOWN`으로 찾을 수 있다. 다른 요청이 같은 번호로 저장을 끝냈으면 남기지 않는다. 재전송 판단에는 영향이 없다.
+
+최종 상태는 `ORDER_TB.STATUS`로 판단한다.
 
 ## 장애별 동작
 

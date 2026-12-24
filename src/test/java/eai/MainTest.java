@@ -1,6 +1,9 @@
 package eai;
 
 import eai.history.H2HistoryStore;
+import eai.history.HistoryEntry;
+import eai.history.HistoryEntry.Result;
+import eai.history.HistoryEntry.Step;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -10,6 +13,9 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -30,6 +36,22 @@ class MainTest {
         assertEquals(0, run());
         assertTrue(text(out).contains("프로필: local"), text(out));
         assertTrue(Files.exists(dir.resolve("data/local/history.mv.db")));
+    }
+
+    @Test
+    void 시작할_때_결과_없이_멈춘_요청을_UNKNOWN으로_남긴다() throws Exception {
+        copyLocalConfig();
+        Path file = dir.resolve("data/local/history");
+        try (H2HistoryStore history = H2HistoryStore.open(file)) {
+            history.record(HistoryEntry.now("tx-1", Step.RESERVE_ID, Result.SUCCESS, null, "A001~A002", null));
+        }
+
+        assertEquals(0, run());
+
+        try (H2HistoryStore history = H2HistoryStore.open(file)) {
+            assertEquals(List.of("tx-1"), history.findByResult(Result.UNKNOWN, LocalDate.now(ZoneId.of("Asia/Seoul")))
+                    .stream().map(HistoryEntry::txId).toList());
+        }
     }
 
     @Test

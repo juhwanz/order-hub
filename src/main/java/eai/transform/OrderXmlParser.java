@@ -26,7 +26,7 @@ import java.util.Map;
 public final class OrderXmlParser {
 
     /** EUC-KR을 포함하면서 "똠"처럼 EUC-KR에 없는 한글도 읽는다. */
-    private static final Charset MS949 = Charset.forName("MS949");
+    static final Charset MS949 = Charset.forName("MS949");
 
     private static final List<String> HEADER_FIELDS = List.of("USER_ID", "NAME", "ADDRESS");
     private static final List<String> ITEM_FIELDS = List.of("USER_ID", "ITEM_ID", "ITEM_NAME", "PRICE");

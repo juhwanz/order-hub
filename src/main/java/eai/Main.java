@@ -50,6 +50,11 @@ public final class Main {
         }
 
         try (history) {
+            int interrupted = history.recordInterruptedReservations();
+            if (interrupted > 0) {
+                Logger.getLogger(Main.class.getName()).warning(
+                        "지난 실행에서 저장 결과를 남기지 못한 주문 요청이 " + interrupted + "건 있습니다. 이력에서 UNKNOWN을 확인하세요.");
+            }
             out.println("설정을 읽고 이력 DB를 준비했습니다. 프로필: " + config.profile());
             return 0;
         } catch (HistoryException e) {

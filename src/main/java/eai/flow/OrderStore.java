@@ -1,0 +1,23 @@
+package eai.flow;
+
+import eai.model.Order;
+
+import java.util.List;
+import java.util.Optional;
+
+/** 주문 DB. 모든 메서드는 내 지원자 키의 주문만 다룬다. */
+public interface OrderStore extends AutoCloseable {
+
+    /** 마지막 ORDER_ID. 없으면 빈 값. */
+    Optional<String> findLastOrderId() throws StoreException;
+
+    /** 번호가 범위 안에 있는 주문. ORDER_ID 순서. 이전 시도에서 저장됐는지 비교할 때 쓴다. */
+    List<Order> findByIdRange(String firstOrderId, String lastOrderId) throws StoreException;
+
+    /** 한 트랜잭션으로 모두 저장하고 커밋한다. 실패하면 모두 롤백한다. */
+    void insertAll(List<Order> orders) throws StoreException;
+
+    /** 어떤 예외도 던지지 않는다. 던지면 이미 정해진 저장 결과를 덮어, 저장된 주문을 실패로 답하게 된다. */
+    @Override
+    void close();
+}

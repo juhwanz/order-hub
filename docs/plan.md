@@ -10,7 +10,7 @@
 | 3 | 이력 기록 | `INTERFACE_HISTORY` 저장과 조회 | 완료 |
 | 3-1 | 접속 정보 받기 도구 | 가짜 API로 `FetchSettingsTest` 통과. 실제 실행은 9번 전에 사용자가 직접 한다 | 완료 |
 | 4-1 | IF-01 XML 읽기와 검증 | 가짜 샘플에서 정상 63건, 제외 7건, 상품 없는 주문자 4명. 인코딩, 깨진 XML, 맞지 않는 데이터 테스트 통과 | 완료 |
-| 4-2 | IF-01 번호 예약과 저장 | 예약, 재전송, 강제 종료 테스트 통과. 3번에서 만든 이력 코드 변경 포함 | 대기 |
+| 4-2 | IF-01 번호 예약과 저장 | 예약, 재전송, 강제 종료 테스트 통과. 3번에서 만든 이력 코드 변경 포함 | 완료 |
 | 4-3 | IF-01 `POST /orders` | HTTP로 IF-01 테스트 전체 통과. 요청 시간 제한과 종료 처리 포함 | 대기 |
 | 5 | IF-03 배송 전달 | IF-03 테스트 통과. 중단 복구와 동시 실행 포함 | 대기 |
 | 6 | IF-02 회계 전달 | IF-02 테스트 통과 | 대기 |
@@ -33,16 +33,13 @@
 
 작업을 끝내거나 중단할 때 다음 작업자가 알아야 할 것만 적는다.
 
-- **4번을 시작하기 전에 `docs/interfaces.md`의 IF-01과 ADR-0014를 읽는다.** 2026-12-24에 사용자와 다시 정한 내용이다. 문서만 바꿨고 **코드는 아직 이전 방식(ADR-0006)이다.**
-- 4-2번에서 바꿀 기존 코드:
-  - `HistoryEntry.Step`에 `RESERVE_ID`(IF-01) 추가
-  - `RequestState`와 `HistoryStore.findRequestState`를 없애고 `Reservation`, `findLastReservation`, `findLastReservedOrderId`로 교체
-  - `H2HistoryStore`의 `FIND_REQUESTS` SQL과 `H2HistoryStoreTest`의 재전송 판단 테스트 교체. `RequestState`를 쓰는 강제 종료 테스트도 함께 고친다
-  - 테이블 구조는 바꾸지 않는다
-- 4-1번에서 `OrderXmlParser.parse` → `OrderAssembler.assemble`까지 만들었다. `AssembledOrders.invalidHeaders`도 이력에 `VALIDATE / FAIL`로 남겨야 한다. 이력 기록과 HTTP 응답은 아직 없으므로 `docs/testing.md`의 IF-01 항목은 4-2, 4-3번에서 체크한다.
+- 4-2번에서 `OrderFlow.receive(본문, force)`까지 만들었다. 4-3번은 `OrderResult.Code`를 `docs/api.md`의 상태 코드로 바꾸고 `Main`에서 `OrderFlow`를 연결하면 된다. `docs/testing.md`의 IF-01에서 체크하지 않은 항목은 HTTP로 확인한다.
+- `OrderStore`에는 IF-01에 필요한 메서드만 있다. `findReceived`, `markShipped`는 5번, `findAll`과 `Order`의 `CREATE_TIME`은 6번에서 추가한다.
+- 5번: DB 시간 제한은 Oracle 드라이버를 추가할 때 `JdbcOrderStore.open`에도 넣는다. Oracle의 PK 중복 코드(1)는 실제 Oracle로 확인하지 못했다.
+- 9번 전에 **사용자가** 제공 DB의 문자 집합을 조회한다: `SELECT VALUE FROM NLS_DATABASE_PARAMETERS WHERE PARAMETER = 'NLS_CHARACTERSET'`. `AL32UTF8`이나 `KO16MSWIN949`면 문제없다. MS949로 쓸 수 없는 글자는 `OrderAssembler`가 제외하기 때문이다. `KO16KSC5601`처럼 더 좁으면 `똠` 같은 글자가 바뀌어 저장되므로 제외 기준도 EUC-KR로 좁힌다.
+- 8번: 로컬 주문 DB와 운송 DB(H2)는 커밋한 내용을 늦게 쓴다. 커밋 직후 강제로 끝내면 Oracle과 달리 커밋한 주문이 사라져 대조가 틀릴 수 있다. 강제 종료를 시험하기 전에 `config/local.properties`의 DB 주소에 `;WRITE_DELAY=0`을 넣을지 정한다. 4-2번의 강제 종료 테스트에는 넣었다.
 - 4-3번이 끝나면 바로 **사용자가 직접** 실제 샘플을 로컬 프로그램(`local` 프로필)에 한 번 보내 63건 저장, 7건 제외, 상품 없는 주문자 4명인지 확인한다. 지금까지는 가짜 샘플로만 확인했다.
-- 4-2번에서 검토할 것(아직 정하지 않음): 번호만 예약하고 멈춘 요청은 `GET /history?result=UNKNOWN`에 나오지 않는다. 시작할 때 이런 요청을 찾아 `SAVE_ORDER / UNKNOWN`을 남길지 사용자에게 묻는다.
-- 4-2번에서 검토할 것(아직 정하지 않음): 이력은 한 건마다 디스크에 써서 약 5ms가 걸리고, 그동안 IF-01은 다른 요청을 받지 못한다. 샘플(약 80건)은 0.4초면 되지만, 5MB를 빈 `<ITEM/>`으로 채우면 제외 상품이 약 71만 건이라 1시간쯤 걸린다. 여러 건을 모아 한 번에 쓰거나 한 요청의 상품 수를 제한할지 사용자에게 묻는다.
+- 4-3번: 필요한 최소 메모리를 재서 실행 방법에 `-Xmx`로 적는다. 5MB를 빈 `<ITEM/>`으로 채운 요청(약 71만 건)은 `OrderFlow`까지 200MB면 처리되지만 128MB에서는 XML을 읽다가 메모리가 부족해진다. 응답에 넣을 제외 목록만큼 더 필요하다. 메모리가 부족해지면 이력 DB가 닫힐 수 있으므로, `OutOfMemoryError` 뒤에 계속 요청을 받지 않게 할지도 정한다.
 - 4-3번: 본문이 중간에 끊기면 `HttpServer`의 본문 읽기가 `IOException`을 던진다(Java 21.0.13에서 임시 코드로 확인). 이때 읽은 부분을 처리하지 않는다. 이유는 `docs/interfaces.md`의 "정해진 구조"에 있다.
 - 4-3번: HTTP 본문 시간 제한은 `sun.net.httpserver.maxReqTime`으로 된다. 임시 코드로 확인했다. 서버를 만들기 전에 넣어야 한다.
 - 4, 5번: 종료 기능을 만들 때 `shutdownNow()`를 쓰지 않는다. 이유는 `docs/detailed-design.md`의 "시작과 종료"에 있다.

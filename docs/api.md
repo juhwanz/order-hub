@@ -13,6 +13,7 @@
 ```json
 {
   "txId": "거래 ID",
+  "alreadySaved": false,
   "savedCount": 1,
   "orderIds": ["A001"],
   "excluded": [
@@ -21,6 +22,8 @@
 }
 ```
 
+`alreadySaved`가 `true`면 이전 시도에서 이미 저장된 주문을 확인만 했고 **새로 저장하지 않았다.** `savedCount`와 `orderIds`는 그때 저장한 주문이다. `force=true`로 새 주문을 더 등록하려던 것이라면 한 번 더 `force=true`로 보낸다.
+
 | 상태 | 코드 | 상황 |
 | --- | --- | --- |
 | 400 | `INVALID_XML` | XML을 읽을 수 없음 |
@@ -28,11 +31,11 @@
 | 400 | `INVALID_PARAMETER` | `force` 값이 잘못됨 |
 | 409 | `DUPLICATE_REQUEST` | 저장이 끝난 같은 XML. 응답에 이전 거래 ID `previousTxId`와 기존 주문 번호 `orderIds`를 넣는다 |
 | 413 | `BODY_TOO_LARGE` | 본문이 5MB를 넘음 |
-| 500 | `ORDER_SAVE_FAILED` | DB 오류. 전부 롤백됨. 같은 XML을 다시 보낸다 |
+| 500 | `ORDER_SAVE_FAILED` | DB 오류. 저장된 주문 없음. 같은 XML을 다시 보낸다 |
 | 500 | `ORDER_ID_EXHAUSTED` | 남은 주문 번호가 부족함. 하나도 저장하지 않음 |
-| 500 | `RESULT_UNKNOWN` | 저장됐는지 알 수 없음. 메시지에 예약한 번호 범위를 넣는다. 같은 XML을 다시 보낸다 |
+| 500 | `RESULT_UNKNOWN` | 이번이나 이전 시도에서 저장됐는지 알 수 없음. 메시지에 예약한 번호 범위를 넣는다. 같은 XML을 다시 보낸다 |
 | 500 | `HISTORY_MISMATCH` | 이력과 `ORDER_TB`가 맞지 않아 저장하지 않음. 사람이 확인한다 |
-| 503 | `HISTORY_UNAVAILABLE` | 이전 요청을 확인하거나 시작 이력 또는 번호 예약을 남길 수 없어 처리하지 않음 |
+| 503 | `HISTORY_UNAVAILABLE` | 이전 요청을 확인하거나 시작 이력 또는 번호 예약을 남길 수 없어 처리하지 않음. 같은 XML을 다시 보낸다 |
 
 ## `POST /accounting-files`
 

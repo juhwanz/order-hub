@@ -10,12 +10,13 @@
 | [0006](0006-block-resend-by-hash.md) | 같은 XML은 본문 해시로 막는다 | 대체됨 (ADR-0014) |
 | [0007](0007-history-in-local-h2.md) | 처리 이력은 로컬 H2에 저장한다 | 승인 |
 | [0008](0008-accounting-file-on-request.md) | 회계 파일은 요청 API로 만든다 | 승인 |
-| [0009](0009-flush-history-to-disk.md) | 이력은 한 건마다 디스크에 쓴다 | 승인 |
+| [0009](0009-flush-history-to-disk.md) | 이력은 한 건마다 디스크에 쓴다 | 대체됨 (ADR-0015) |
 | [0010](0010-single-process-by-history-lock.md) | 이력 DB 파일 잠금으로 중복 실행을 막는다 | 승인 |
 | [0011](0011-local-environment-by-default.md) | 기본은 로컬 환경에서 실행하고 검증한다 | 승인 |
 | [0012](0012-record-unknown-result.md) | 결과를 알 수 없으면 실패로 보지 않고 따로 남긴다 | 승인. 주문 저장 부분만 대체됨 (ADR-0014) |
 | [0013](0013-fetch-settings-tool.md) | 접속 정보는 별도 도구로 한 번만 받는다 | 승인 |
 | [0014](0014-reserve-order-ids.md) | 주문 번호를 먼저 예약하고 같은 XML에는 같은 번호를 쓴다 | 승인 |
+| [0015](0015-write-history-together.md) | 함께 남길 이력은 모아서 디스크에 한 번 쓴다 | 승인 |
 
 ## 작성 규칙
 

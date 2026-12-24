@@ -2,7 +2,6 @@ package eai.history;
 
 import eai.history.HistoryEntry.Result;
 import eai.history.HistoryEntry.Step;
-import eai.history.RequestState.Status;
 import jdk.jfr.Recording;
 import jdk.jfr.consumer.RecordingFile;
 import org.junit.jupiter.api.AfterEach;
@@ -10,10 +9,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -52,7 +55,7 @@ class H2HistoryStoreTest {
     }
 
     @Test
-    void 기록하자마자_프로세스가_죽어도_시작_기록이_남는다() throws Exception {
+    void 기록하자마자_프로세스가_죽어도_번호_예약이_남는다() throws Exception {
         Path file = dir.resolve("crash");
         Process process = new ProcessBuilder(
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(),
@@ -63,26 +66,17 @@ class H2HistoryStoreTest {
         assertEquals(0, process.exitValue());
 
         try (H2HistoryStore reopened = H2HistoryStore.open(file)) {
-            assertEquals(new RequestState(Status.UNKNOWN, "tx-1"), reopened.findRequestState(HASH));
+            assertEquals(Optional.of(new Reservation("A001", "A002", false, "tx-1")), reopened.findLastReservation(HASH));
         }
     }
 
     /** 전원을 끊어 볼 수는 없으므로, 기록마다 디스크 쓰기를 요청했는지 Java의 이벤트 기록기(JFR)로 확인한다. */
     @Test
     void 기록할_때마다_디스크에_쓰기를_요청한다() throws Exception {
-        Path events = dir.resolve("events.jfr");
-        try (Recording recording = new Recording()) {
-            recording.enable("jdk.FileForce").withoutThreshold();
-            recording.start();
+        long flushes = countFlushes(() -> {
             record("tx-1", Step.SAVE_ORDER, Result.SUCCESS, "A001");
             record("tx-1", Step.SAVE_ORDER, Result.SUCCESS, "A002");
-            recording.stop();
-            recording.dump(events);
-        }
-
-        long flushes = RecordingFile.readAllEvents(events).stream()
-                .filter(event -> event.getString("path").endsWith("history.mv.db"))
-                .count();
+        });
         assertTrue(flushes >= 2, "디스크 쓰기 요청 횟수: " + flushes);
     }
 
@@ -130,66 +124,131 @@ class H2HistoryStoreTest {
         assertFalse(error.getMessage().contains("INSERT"));
     }
 
-    // 아래는 같은 본문이 다시 왔을 때의 판단이다. docs/interfaces.md의 "재전송" 표와 짝을 이룬다.
+    @Test
+    void 여러_줄을_함께_저장하다_실패하면_한_줄도_남지_않는다() throws Exception {
+        HistoryEntry valid = HistoryEntry.now("tx-1", Step.SAVE_ORDER, Result.SUCCESS, "A001", null, null);
+        HistoryEntry noTxId = HistoryEntry.now(null, Step.SAVE_ORDER, Result.SUCCESS, "A001", null, null);
+
+        assertThrows(HistoryException.class, () -> store.recordAll(List.of(valid, noTxId)));
+        assertEquals(List.of(), store.findByOrderId("A001"));
+
+        store.recordAll(List.of(valid, valid));
+        assertEquals(List.of(valid, valid), store.findByOrderId("A001"));
+    }
+
+    /** 제외된 상품이 많아도 디스크를 한 번만 기다려야 다른 주문을 오래 막지 않는다. */
+    @Test
+    void 여러_줄을_함께_저장하면_줄마다_디스크에_쓰지_않는다() throws Exception {
+        HistoryEntry entry = HistoryEntry.now("tx-1", Step.VALIDATE, Result.FAIL, null, "U1/I1", null);
+        long one = countFlushes(() -> store.record(entry));
+        long hundred = countFlushes(() -> store.recordAll(Collections.nCopies(100, entry)));
+
+        assertTrue(one >= 1, "한 줄: " + one);
+        assertTrue(hundred >= 1 && hundred < 50, "백 줄: " + hundred);
+    }
+
+    // 아래는 같은 본문이 다시 왔을 때의 판단이다. docs/interfaces.md의 "번호 예약" 표와 짝을 이룬다.
 
     @Test
-    void 이전_요청이_없으면_새_요청이다() throws Exception {
+    void 같은_본문의_예약이_없으면_빈_값이다() throws Exception {
         receive("tx-1", Result.SUCCESS, "다른 해시");
-        record("tx-1", Step.SAVE_ORDER, Result.SUCCESS, "A001");
+        reserve("tx-1", "A001~A002");
+        receive("tx-2", Result.FAIL, HASH);
+        receive("tx-3", Result.SUCCESS, HASH);
+        finish("tx-3", Result.FAIL, null);
 
-        assertState(Status.NEW, null);
+        assertEquals(Optional.empty(), store.findLastReservation(HASH));
     }
 
     @Test
-    void 모두_실패했으면_다시_받는다() throws Exception {
-        receive("tx-1", Result.FAIL, HASH);
-        receive("tx-2", Result.SUCCESS, HASH);
-        record("tx-2", Step.SAVE_ORDER, Result.FAIL, null);
-
-        assertState(Status.NEW, null);
-    }
-
-    @Test
-    void 성공한_뒤_재등록이_실패해도_완료로_본다() throws Exception {
+    void 요청_전체의_성공_기록이_있어야_끝난_예약이다() throws Exception {
         receive("tx-1", Result.SUCCESS, HASH);
-        record("tx-1", Step.SAVE_ORDER, Result.SUCCESS, "A001");
-        receive("tx-2", Result.SUCCESS, HASH);
-        record("tx-2", Step.SAVE_ORDER, Result.FAIL, null);
+        reserve("tx-1", "A001~A002");
+        assertReservation("A001", "A002", false, "tx-1");
 
-        assertState(Status.COMPLETED, "tx-1");
+        // 주문 하나의 성공이나 실패, 불확실한 결과로는 끝나지 않는다.
+        store.record(HistoryEntry.now("tx-1", Step.SAVE_ORDER, Result.SUCCESS, "A001", null, null));
+        finish("tx-1", Result.FAIL, "A001~A002");
+        finish("tx-1", Result.UNKNOWN, "A001~A002");
+        assertReservation("A001", "A002", false, "tx-1");
+
+        finish("tx-1", Result.SUCCESS, "A001~A002");
+        assertReservation("A001", "A002", true, "tx-1");
     }
 
     @Test
-    void 결과가_불확실하거나_없으면_불확실로_본다() throws Exception {
+    void 같은_번호를_다시_예약한_요청_중_하나라도_끝났으면_끝난_예약이다() throws Exception {
         receive("tx-1", Result.SUCCESS, HASH);
-        record("tx-1", Step.SAVE_ORDER, Result.UNKNOWN, null);
-        assertState(Status.UNKNOWN, "tx-1");
-
+        reserve("tx-1", "A001~A002");
         receive("tx-2", Result.SUCCESS, HASH);
-        assertState(Status.UNKNOWN, "tx-2");
+        reserve("tx-2", "A001~A002");
+        assertReservation("A001", "A002", false, "tx-2");
+
+        finish("tx-1", Result.SUCCESS, "A001~A002");
+        assertReservation("A001", "A002", true, "tx-2");
     }
 
     @Test
-    void 성공과_불확실이_함께_있으면_완료로_본다() throws Exception {
+    void 예약이_여러_개면_마지막_것만_본다() throws Exception {
         receive("tx-1", Result.SUCCESS, HASH);
-        record("tx-1", Step.SAVE_ORDER, Result.SUCCESS, "A001");
+        reserve("tx-1", "A001~A002");
+        finish("tx-1", Result.SUCCESS, "A001~A002");
         receive("tx-2", Result.SUCCESS, HASH);
+        reserve("tx-2", "A003~A004");
+        assertReservation("A003", "A004", false, "tx-2");
 
-        assertState(Status.COMPLETED, "tx-1");
+        // 한 요청이 force=true로 번호를 두 번 예약한 경우
+        finish("tx-2", Result.FAIL, "A003~A004");
+        reserve("tx-2", "A005~A006");
+        finish("tx-2", Result.SUCCESS, "A005~A006");
+        assertReservation("A005", "A006", true, "tx-2");
     }
 
     @Test
-    void 막은_요청과_상품_하나의_실패는_판단에_넣지_않는다() throws Exception {
-        receive("tx-1", Result.SKIP, HASH);
-        assertState(Status.NEW, null);
+    void 마지막_예약_번호는_본문과_관계없이_가장_큰_번호다() throws Exception {
+        assertEquals(Optional.empty(), store.findLastReservedOrderId());
 
-        receive("tx-2", Result.SUCCESS, HASH);
-        record("tx-2", Step.VALIDATE, Result.FAIL, null);
-        assertState(Status.UNKNOWN, "tx-2");
+        reserve("tx-1", "A998~B003");
+        reserve("tx-2", "A001~A002");
+
+        assertEquals(Optional.of("B003"), store.findLastReservedOrderId());
     }
 
-    private void assertState(Status status, String txId) throws HistoryException {
-        assertEquals(new RequestState(status, txId), store.findRequestState(HASH));
+    @Test
+    void 결과_없이_멈춘_예약만_UNKNOWN으로_한_번_남긴다() throws Exception {
+        reserve("끝남", "A001~A001");
+        finish("끝남", Result.SUCCESS, "A001~A001");
+        reserve("실패", "A002~A002");
+        finish("실패", Result.FAIL, "A002~A002");
+        // 결과를 못 남겼지만 다른 요청이 같은 번호로 끝냈다.
+        reserve("이어짐", "A003~A003");
+        reserve("이어서 끝냄", "A003~A003");
+        finish("이어서 끝냄", Result.SUCCESS, "A003~A003");
+        // 첫 예약은 실패로 끝났고, 다시 예약한 뒤 멈췄다.
+        reserve("멈춤", "A004~A004");
+        finish("멈춤", Result.FAIL, "A004~A004");
+        reserve("멈춤", "A005~A006");
+
+        assertEquals(1, store.recordInterruptedReservations());
+        assertEquals(0, store.recordInterruptedReservations());
+
+        List<HistoryEntry> unknown = store.findByResult(Result.UNKNOWN, LocalDate.now(ZoneId.of("Asia/Seoul")));
+        assertEquals(1, unknown.size());
+        assertEquals("멈춤", unknown.getFirst().txId());
+        assertEquals(Step.SAVE_ORDER, unknown.getFirst().step());
+        assertEquals("A005~A006", unknown.getFirst().refValue());
+    }
+
+    private void assertReservation(String first, String last, boolean finished, String txId) throws HistoryException {
+        assertEquals(Optional.of(new Reservation(first, last, finished, txId)), store.findLastReservation(HASH));
+    }
+
+    private void reserve(String txId, String range) throws HistoryException {
+        store.record(HistoryEntry.now(txId, Step.RESERVE_ID, Result.SUCCESS, null, range, null));
+    }
+
+    private void finish(String txId, Result result, String range) throws HistoryException {
+        store.record(HistoryEntry.now(txId, Step.SAVE_ORDER, result, null, range, null));
     }
 
     private void receive(String txId, Result result, String hash) throws HistoryException {
@@ -202,5 +261,23 @@ class H2HistoryStoreTest {
 
     private void recordAt(String message, Result result, LocalDateTime createdAt) throws HistoryException {
         store.record(new HistoryEntry("tx-1", Step.VALIDATE, result, null, null, message, createdAt));
+    }
+
+    private interface Action {
+        void run() throws HistoryException;
+    }
+
+    private long countFlushes(Action action) throws Exception {
+        Path events = Files.createTempFile(dir, "events", ".jfr");
+        try (Recording recording = new Recording()) {
+            recording.enable("jdk.FileForce").withoutThreshold();
+            recording.start();
+            action.run();
+            recording.stop();
+            recording.dump(events);
+        }
+        return RecordingFile.readAllEvents(events).stream()
+                .filter(event -> event.getString("path").endsWith("history.mv.db"))
+                .count();
     }
 }

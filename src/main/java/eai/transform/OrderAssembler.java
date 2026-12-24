@@ -106,6 +106,11 @@ public final class OrderAssembler {
             if (value.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) {
                 return name + " 값이 " + MAX_BYTES + "바이트를 넘습니다.";
             }
+            // 본문이 EUC-KR이어도 &#233; 같은 표기로 다른 글자가 들어올 수 있다. DB가 표현하지 못하면
+            // 다른 글자로 바뀌어 저장되고, 재전송 때 자기 주문을 알아보지 못한다.
+            if (!OrderXmlParser.MS949.newEncoder().canEncode(value)) {
+                return name + " 값에 EUC-KR로 쓸 수 없는 글자가 있습니다.";
+            }
         }
         return null;
     }

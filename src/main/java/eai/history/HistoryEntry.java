@@ -27,6 +27,7 @@ public record HistoryEntry(
     public enum Step {
         RECEIVE("IF-01"),
         VALIDATE("IF-01"),
+        RESERVE_ID("IF-01"),
         SAVE_ORDER("IF-01"),
         CREATE_FILE("IF-02"),
         UPLOAD_FTP("IF-02"),

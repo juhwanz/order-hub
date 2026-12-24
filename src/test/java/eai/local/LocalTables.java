@@ -8,7 +8,7 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 
 /** 제공 DB에서 확인한 구조로 로컬 테이블을 만든다. 정본은 docs/configuration.md에 있다. */
-final class LocalTables {
+public final class LocalTables {
 
     private static final String MEMORY_URL_PREFIX = "jdbc:h2:mem:";
 
@@ -45,11 +45,11 @@ final class LocalTables {
     private LocalTables() {
     }
 
-    static Connection openOrders(AppConfig.Database db) throws SQLException {
+    public static Connection openOrders(AppConfig.Database db) throws SQLException {
         return open(db, ORDER_TB);
     }
 
-    static Connection openShipments(AppConfig.Database db) throws SQLException {
+    public static Connection openShipments(AppConfig.Database db) throws SQLException {
         return open(db, SHIPMENT_TB);
     }
 

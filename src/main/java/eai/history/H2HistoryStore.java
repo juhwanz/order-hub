@@ -13,6 +13,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /** 로컬 H2 파일에 이력을 저장한다. */
 public final class H2HistoryStore implements HistoryStore, AutoCloseable {
@@ -46,14 +47,24 @@ public final class H2HistoryStore implements HistoryStore, AutoCloseable {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
-    // 해시는 RECEIVE 기록에만 있다. 같은 TX_ID의 SAVE_ORDER 기록을 붙여 그 요청의 결과를 본다.
-    private static final String FIND_REQUESTS = """
-            SELECT R.TX_ID, R.RESULT AS RECEIVE_RESULT, S.RESULT AS SAVE_RESULT
+    // 해시는 RECEIVE 기록에만 있어 TX_ID로 그 요청의 예약을 찾는다.
+    // 예약한 범위는 본문이 다르면 겹치지 않으므로, 같은 범위의 성공 기록은 같은 본문의 것이다.
+    private static final String FIND_LAST_RESERVATION = """
+            SELECT V.TX_ID, V.REF_VALUE, EXISTS (
+                SELECT 1 FROM INTERFACE_HISTORY S
+                WHERE S.REF_VALUE = V.REF_VALUE AND S.STEP = 'SAVE_ORDER'
+                  AND S.RESULT = 'SUCCESS' AND S.ORDER_ID IS NULL
+            ) AS FINISHED
             FROM INTERFACE_HISTORY R
-            LEFT JOIN INTERFACE_HISTORY S ON S.TX_ID = R.TX_ID AND S.STEP = 'SAVE_ORDER'
+            JOIN INTERFACE_HISTORY V ON V.TX_ID = R.TX_ID AND V.STEP = 'RESERVE_ID'
             WHERE R.REF_VALUE = ? AND R.STEP = 'RECEIVE'
-            ORDER BY R.HISTORY_ID
+            ORDER BY V.HISTORY_ID DESC
+            LIMIT 1
             """;
+
+    // 범위는 길이가 같고 서로 겹치지 않아 문자열로 비교해도 가장 큰 범위에 마지막 번호가 있다.
+    private static final String FIND_LAST_RANGE =
+            "SELECT MAX(REF_VALUE) AS LAST_RANGE FROM INTERFACE_HISTORY WHERE STEP = 'RESERVE_ID'";
 
     private static final String FLUSH_TO_DISK = "CHECKPOINT SYNC";
 
@@ -64,6 +75,15 @@ public final class H2HistoryStore implements HistoryStore, AutoCloseable {
     private static final String FIND_BY_ORDER = SELECT + "WHERE ORDER_ID = ? ORDER BY HISTORY_ID";
     private static final String FIND_BY_RESULT = SELECT
             + "WHERE RESULT = ? AND CREATED_AT >= ? AND CREATED_AT < ? ORDER BY HISTORY_ID";
+
+    // 자기 결과를 남겼거나, 다른 요청이 같은 번호로 저장을 끝낸 예약은 뺀다.
+    private static final String FIND_INTERRUPTED = SELECT + """
+            V WHERE V.STEP = 'RESERVE_ID' AND NOT EXISTS (
+                SELECT 1 FROM INTERFACE_HISTORY S
+                WHERE S.REF_VALUE = V.REF_VALUE AND S.STEP = 'SAVE_ORDER' AND S.ORDER_ID IS NULL
+                  AND (S.TX_ID = V.TX_ID OR S.RESULT = 'SUCCESS')
+            ) ORDER BY V.HISTORY_ID
+            """;
 
     private final String url;
     private final Connection fileLock;
@@ -107,55 +127,77 @@ public final class H2HistoryStore implements HistoryStore, AutoCloseable {
 
     @Override
     public void record(HistoryEntry entry) throws HistoryException {
+        recordAll(List.of(entry));
+    }
+
+    @Override
+    public void recordAll(List<HistoryEntry> entries) throws HistoryException {
         try (Connection connection = DriverManager.getConnection(url);
              PreparedStatement statement = connection.prepareStatement(INSERT);
              PreparedStatement flush = connection.prepareStatement(FLUSH_TO_DISK)) {
-            statement.setString(1, entry.txId());
-            statement.setString(2, entry.step().ifId());
-            statement.setString(3, entry.orderId());
-            statement.setString(4, entry.step().name());
-            statement.setString(5, entry.result().name());
-            statement.setString(6, cut(entry.refValue(), REF_VALUE_LENGTH));
-            statement.setString(7, cut(entry.message(), MESSAGE_LENGTH));
-            statement.setObject(8, entry.createdAt());
-            statement.executeUpdate();
-            // H2는 커밋한 내용을 늦게 쓴다. 그 사이에 멈추면 시작 기록이 사라져 재전송을 막지 못한다.
+            // 커밋하기 전에 실패하면 연결이 닫히면서 모두 취소된다.
+            connection.setAutoCommit(false);
+            for (HistoryEntry entry : entries) {
+                statement.setString(1, entry.txId());
+                statement.setString(2, entry.step().ifId());
+                statement.setString(3, entry.orderId());
+                statement.setString(4, entry.step().name());
+                statement.setString(5, entry.result().name());
+                statement.setString(6, cut(entry.refValue(), REF_VALUE_LENGTH));
+                statement.setString(7, cut(entry.message(), MESSAGE_LENGTH));
+                statement.setObject(8, entry.createdAt());
+                statement.executeUpdate();
+            }
+            connection.commit();
+            // H2는 커밋한 내용을 늦게 쓴다. 그 사이에 멈추면 번호 예약이 사라져 같은 번호로 다시 저장할 수 없다.
             flush.execute();
         } catch (SQLException e) {
             throw new HistoryException("이력을 저장할 수 없습니다.", e);
         }
     }
 
+    /**
+     * 번호를 예약한 뒤 결과를 남기지 못하고 멈춘 요청을 UNKNOWN으로 남기고 그 수를 돌려준다.
+     * 처리 중인 요청까지 멈춘 것으로 보지 않도록 요청을 받기 전에 부른다.
+     */
+    public int recordInterruptedReservations() throws HistoryException {
+        List<HistoryEntry> unknown = new ArrayList<>();
+        for (HistoryEntry reserved : find(FIND_INTERRUPTED)) {
+            unknown.add(HistoryEntry.now(reserved.txId(), Step.SAVE_ORDER, Result.UNKNOWN, null, reserved.refValue(),
+                    "번호를 예약한 뒤 결과를 남기지 못했습니다. 같은 XML을 다시 보내면 이어서 처리합니다."));
+        }
+        if (!unknown.isEmpty()) {
+            recordAll(unknown);
+        }
+        return unknown.size();
+    }
+
     @Override
-    public RequestState findRequestState(String bodyHash) throws HistoryException {
-        String completed = null;
-        String unknown = null;
+    public Optional<Reservation> findLastReservation(String bodyHash) throws HistoryException {
         try (Connection connection = DriverManager.getConnection(url);
-             PreparedStatement statement = connection.prepareStatement(FIND_REQUESTS)) {
+             PreparedStatement statement = connection.prepareStatement(FIND_LAST_RESERVATION)) {
             statement.setString(1, bodyHash);
             try (ResultSet rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    String txId = rows.getString("TX_ID");
-                    boolean received = Result.valueOf(rows.getString("RECEIVE_RESULT")) == Result.SUCCESS;
-                    String saved = rows.getString("SAVE_RESULT");
-                    if (Result.SUCCESS.name().equals(saved)) {
-                        completed = txId;
-                    } else if (received && !Result.FAIL.name().equals(saved)) {
-                        // 결과가 UNKNOWN이거나, 시작 기록만 남기고 멈춘 요청이다. 409로 막은 요청(SKIP)은 여기 오지 않는다.
-                        unknown = txId;
-                    }
-                }
+                return rows.next()
+                        ? Optional.of(Reservation.of(
+                                rows.getString("REF_VALUE"), rows.getBoolean("FINISHED"), rows.getString("TX_ID")))
+                        : Optional.empty();
             }
         } catch (SQLException e) {
             throw new HistoryException("이력을 조회할 수 없습니다.", e);
         }
-        if (completed != null) {
-            return new RequestState(RequestState.Status.COMPLETED, completed);
+    }
+
+    @Override
+    public Optional<String> findLastReservedOrderId() throws HistoryException {
+        try (Connection connection = DriverManager.getConnection(url);
+             PreparedStatement statement = connection.prepareStatement(FIND_LAST_RANGE);
+             ResultSet rows = statement.executeQuery()) {
+            rows.next();
+            return Optional.ofNullable(rows.getString("LAST_RANGE")).map(Reservation::lastOrderIdOf);
+        } catch (SQLException e) {
+            throw new HistoryException("이력을 조회할 수 없습니다.", e);
         }
-        if (unknown != null) {
-            return new RequestState(RequestState.Status.UNKNOWN, unknown);
-        }
-        return new RequestState(RequestState.Status.NEW, null);
     }
 
     @Override
