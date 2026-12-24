@@ -1,6 +1,6 @@
 # 비밀 정보와 개인정보
 secrets/
-local/
+/local/
 *.local.properties
 .env
 .env.*

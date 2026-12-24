@@ -10,6 +10,11 @@ dependencies {
     testImplementation platform('org.junit:junit-bom:5.11.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+
+    // 제공 환경을 대신하는 로컬 DB와 FTP. 제출용 JAR에는 들어가지 않는다.
+    testImplementation 'com.h2database:h2:2.6.260'
+    testImplementation 'commons-net:commons-net:3.13.0'
+    testImplementation 'org.mockftpserver:MockFtpServer:3.2.0'
 }
 
 application {
@@ -30,4 +35,11 @@ jar {
 
 test {
     useJUnitPlatform()
+}
+
+tasks.register('runLocal', JavaExec) {
+    group = 'application'
+    description = '로컬 DB와 테스트용 FTP를 준비한 뒤 local 프로필로 실행한다.'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'eai.local.RunLocal'
 }

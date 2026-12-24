@@ -2,7 +2,7 @@
 
 쇼핑몰 주문을 받아 주문 DB, 회계 FTP, 운송 DB로 전달하는 EAI 방식의 주문 연계 프로그램이다. 시스템끼리 직접 연결하지 않고 이 프로그램이 허브 역할을 한다. 프레임워크 없이 순수 Java로 만든다.
 
-> 현재 상태: 프로젝트 뼈대까지 구현. 아직 어디에도 접속하지 않고, 설정을 읽고 검증한 뒤 끝난다. 진행 상황은 [docs/plan.md](docs/plan.md)에 있다.
+> 현재 상태: 프로젝트 뼈대와 로컬 환경까지 구현. 프로그램은 아직 어디에도 접속하지 않고, 설정을 읽고 검증한 뒤 끝난다. 진행 상황은 [docs/plan.md](docs/plan.md)에 있다.
 
 ## 하는 일
 
@@ -33,6 +33,7 @@ export JAVA_HOME=$(/usr/libexec/java_home -v 21)
 ```bash
 ./gradlew test                                   # 테스트
 ./gradlew build                                  # JAR 생성
+./gradlew runLocal                               # 로컬 DB와 테스트용 FTP를 준비하고 실행
 java -jar build/libs/order-hub.jar       # 로컬 설정으로 실행
 ```
 
