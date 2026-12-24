@@ -1,0 +1,169 @@
+# 상세 설계
+
+코드를 만들 때 필요한 클래스, 인터페이스, SQL, 오류 처리를 정한다. 업무 규칙은 [interfaces.md](interfaces.md)에 있다.
+
+## 클래스
+
+| 패키지 | 클래스 | 역할 |
+| --- | --- | --- |
+| `eai` | `Main` | 설정 읽기, 객체 연결, 시작과 종료 |
+| `eai.config` | `AppConfig` | 프로필별 설정 읽기와 검증. 출력할 때 비밀 정보를 가림 |
+| | `Profile` | 실행 옵션을 해석해 읽을 파일을 정함 |
+| | `SettingsReader` | 값을 읽으며 잘못된 항목 이름을 모음 |
+| | `ConfigException` | 설정 오류 |
+| `eai.adapter.in` | `HttpApi` | 요청 분기, 본문 크기 제한, JSON 응답 |
+| | `ShipmentScheduler` | IF-03 주기 실행. 예외를 잡아 다음 실행을 지킴 |
+| `eai.flow` | `OrderFlow` | IF-01 |
+| | `AccountingFlow` | IF-02 |
+| | `ShipmentFlow` | IF-03 |
+| | `OrderStore`, `ShipmentStore`, `AccountingFileSender`, `StoreFactory` | 외부 접속용 인터페이스 |
+| | `StoreException`, `FileSendException` | 외부 접속 오류 |
+| `eai.adapter.out` | `JdbcOrderStore`, `JdbcShipmentStore` | JDBC 구현 |
+| | `FtpAccountingFileSender` | FTP 구현. 업로드 후 크기 확인까지 담당 |
+| `eai.transform` | `OrderXmlParser` | 본문 → 주문자와 상품 목록 |
+| | `OrderAssembler` | `USER_ID` 연결, 검증, 제외 목록 생성 |
+| | `OrderIdSequence` | 다음 `ORDER_ID` 계산 |
+| | `OrderCsvWriter` | 주문 목록 → CSV |
+| `eai.model` | `Order`, `Shipment` | 데이터 (`record`) |
+| `eai.history` | `HistoryStore` | 이력 저장과 조회 인터페이스 |
+| | `H2HistoryStore` | H2 구현. 시작할 때 테이블 생성 |
+| | `HistoryEntry`, `RequestState`, `HistoryException` | 이력 한 줄, 같은 본문의 이전 요청 상태, 이력 DB 오류 |
+
+## 인터페이스
+
+```java
+/** 연결을 하나 열어 저장소를 만든다. 요청이나 실행 한 번마다 열고 닫는다. */
+public interface StoreFactory<T extends AutoCloseable> {
+    T open() throws StoreException;
+}
+
+public interface OrderStore extends AutoCloseable {
+    /** 내 주문 중 마지막 ORDER_ID. 없으면 빈 값. */
+    Optional<String> findLastOrderId() throws StoreException;
+    /** 한 트랜잭션으로 모두 저장하고 커밋한다. 실패하면 모두 롤백한다. */
+    void insertAll(List<Order> orders) throws StoreException;
+    /** 내 주문 중 STATUS가 RECEIVED인 것. ORDER_ID 순서. */
+    List<Order> findReceived() throws StoreException;
+    /** 내 주문 전체. ORDER_ID 순서. */
+    List<Order> findAll() throws StoreException;
+    /** RECEIVED일 때만 SHIPPED로 바꾸고 커밋한다. 바꿨으면 true. */
+    boolean markShipped(String orderId) throws StoreException;
+    @Override void close();
+}
+
+public interface ShipmentStore extends AutoCloseable {
+    enum InsertResult { SAVED, ALREADY_SAVED }
+    /** 저장하고 커밋한다. 내용까지 같은 배송이 이미 있으면 ALREADY_SAVED. 내용이 다르면 DUPLICATE_KEY 오류. */
+    InsertResult insert(Shipment shipment) throws StoreException;
+    @Override void close();
+}
+
+public interface AccountingFileSender {
+    /** 한 번 올리고 목록에서 크기를 확인한다. 크기가 같으면 정상 종료. 재시도는 AccountingFlow가 맡는다. */
+    void send(String fileName, byte[] content) throws FileSendException;
+}
+
+public interface HistoryStore {
+    void record(HistoryEntry entry) throws HistoryException;
+    /** 같은 본문 해시의 모든 이전 요청을 보고 판단한다. */
+    RequestState findRequestState(String bodyHash) throws HistoryException;
+    List<HistoryEntry> findByOrderId(String orderId) throws HistoryException;
+    List<HistoryEntry> findByResult(String result, LocalDate date) throws HistoryException;
+}
+```
+
+`RequestState`: `NEW`(없음 또는 전부 실패), `COMPLETED`(하나라도 성공), `UNKNOWN`(결과가 `UNKNOWN`이거나 없는 요청이 있음). 성공과 불명확이 함께 있으면 `COMPLETED`다. 둘 다 409로 막는다. 본문 해시는 `RECEIVE` 기록에만 있으므로, 해시로 `TX_ID`를 찾은 뒤 그 `TX_ID`의 결과를 본다.
+
+지원자 키는 저장소를 만들 때 한 번 넣는다. 메서드마다 받지 않으므로 조건을 빠뜨릴 수 없다.
+
+## 오류 구분
+
+`StoreException`은 원인을 `kind`로 구분한다. DB마다 다른 오류 코드는 어댑터가 바꾼다.
+
+| `kind` | 뜻 | IF-01 | IF-03 |
+| --- | --- | --- | --- |
+| `CONNECTION` | 접속 실패, 연결 끊김, 시간 초과 | 500 `ORDER_SAVE_FAILED` | 이번 실행 종료 |
+| `DUPLICATE_KEY` | PK 중복 | 번호를 다시 받아 최대 3회 | 저장된 내용이 다르면 `FAIL` |
+| `COMMIT_UNKNOWN` | 커밋 호출 중 오류 | `UNKNOWN` 기록 후 500 `RESULT_UNKNOWN` | `UNKNOWN` 기록 후 이번 실행 종료 |
+| `OTHER` | 그 밖의 DB 오류 | 500 `ORDER_SAVE_FAILED` | `FAIL` 기록 후 다음 주문 |
+
+`FileSendException`은 `NOT_COMPLETED`(전송 전 실패, 파일이 없음, 크기가 다름. 재시도 가능)와 `UNKNOWN`(확인 불가, 재시도 안 함)으로 구분한다.
+
+예상하지 못한 예외는 500 `INTERNAL_ERROR`로 응답하고 로그에 남긴다. 오류 메시지에 SQL, 접속 주소, 개인정보를 넣지 않는다.
+
+## SQL
+
+```sql
+-- OrderStore
+SELECT MAX(ORDER_ID) FROM ORDER_TB WHERE APPLICANT_KEY = ?;
+
+INSERT INTO ORDER_TB
+  (ORDER_ID, APPLICANT_KEY, USER_ID, ITEM_ID, NAME, ADDRESS, ITEM_NAME, PRICE, STATUS)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'RECEIVED');
+
+SELECT ORDER_ID, USER_ID, ITEM_ID, NAME, ADDRESS, ITEM_NAME, PRICE, STATUS, CREATE_TIME
+FROM ORDER_TB WHERE APPLICANT_KEY = ? AND STATUS = 'RECEIVED' ORDER BY ORDER_ID;
+
+SELECT ORDER_ID, USER_ID, ITEM_ID, NAME, ADDRESS, ITEM_NAME, PRICE, STATUS, CREATE_TIME
+FROM ORDER_TB WHERE APPLICANT_KEY = ? ORDER BY ORDER_ID;
+
+UPDATE ORDER_TB SET STATUS = 'SHIPPED'
+WHERE ORDER_ID = ? AND APPLICANT_KEY = ? AND STATUS = 'RECEIVED';
+
+-- ShipmentStore
+INSERT INTO SHIPMENT_TB (SHIPMENT_ID, APPLICANT_KEY, ORDER_ID, ITEM_ID, ADDRESS)
+VALUES (?, ?, ?, ?, ?);
+
+SELECT ORDER_ID, ITEM_ID, ADDRESS FROM SHIPMENT_TB WHERE SHIPMENT_ID = ? AND APPLICANT_KEY = ?;
+```
+
+ID는 자릿수가 같아서 `MAX`로 마지막 번호를 구할 수 있다.
+
+이력 테이블:
+
+```sql
+CREATE TABLE IF NOT EXISTS INTERFACE_HISTORY (
+    HISTORY_ID BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    TX_ID      VARCHAR(36)  NOT NULL,
+    IF_ID      VARCHAR(5)   NOT NULL,
+    ORDER_ID   VARCHAR(100),
+    STEP       VARCHAR(20)  NOT NULL,
+    RESULT     VARCHAR(10)  NOT NULL,
+    REF_VALUE  VARCHAR(200),
+    MESSAGE    VARCHAR(500),
+    CREATED_AT TIMESTAMP    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS IX_HISTORY_ORDER  ON INTERFACE_HISTORY (ORDER_ID, CREATED_AT);
+CREATE INDEX IF NOT EXISTS IX_HISTORY_RESULT ON INTERFACE_HISTORY (RESULT, CREATED_AT);
+CREATE INDEX IF NOT EXISTS IX_HISTORY_REF    ON INTERFACE_HISTORY (REF_VALUE);
+CREATE INDEX IF NOT EXISTS IX_HISTORY_TX     ON INTERFACE_HISTORY (TX_ID);
+```
+
+`CREATED_AT`은 프로그램이 한국 시간으로 넣는다. 조회 결과는 `HISTORY_ID` 순서로 돌려준다.
+
+`REF_VALUE`와 `MESSAGE`가 길면 컬럼 길이에 맞게 자른다. 제외된 상품의 ID가 길어도 이력 저장이 실패하지 않게 하기 위해서다.
+
+## 동시 처리
+
+| 작업 | 방식 |
+| --- | --- |
+| HTTP 요청 | 고정 크기 스레드 풀 |
+| IF-01 | `OrderFlow`의 잠금으로 한 번에 하나씩. 해시 확인부터 저장 이력까지 포함 |
+| IF-02 | `AccountingFlow`의 잠금으로 한 번에 하나씩. 파일명이 겹치지 않게 함 |
+| IF-03 | 전용 스레드 하나 |
+| 이력 DB | 작업마다 연결을 열고 닫음. 이와 별도로 연결 하나를 종료할 때까지 열어 둠 |
+| 프로그램 중복 실행 | 같은 이력 DB 파일은 한 프로세스만 열 수 있음. 두 번째 프로그램은 시작하지 못함 |
+
+이력 DB 연결 하나를 계속 열어 두는 이유: H2는 마지막 연결이 닫히면 DB를 닫고 파일 잠금도 푼다. 그 사이에 두 번째 프로그램이 시작할 수 있다. `AUTO_SERVER`는 여러 프로세스의 접속을 허용하므로 쓰지 않는다.
+
+DB 시간 제한은 Oracle 드라이버의 접속 속성(`oracle.net.CONNECT_TIMEOUT`, `oracle.jdbc.ReadTimeout`)으로 건다. H2에는 넣지 않는다.
+
+## 시작과 종료
+
+시작: 설정 검증 → 이력 테이블 준비 → 객체 연결 → HTTP 서버 → 스케줄러. 설정이 틀리거나 이력 DB를 열 수 없으면 시작하지 않는다. 주문 DB, 운송 DB, FTP는 시작할 때 접속되지 않아도 된다.
+
+종료: HTTP 서버와 스케줄러가 새 작업을 받지 않게 하고, 처리 중인 작업을 최대 30초 기다린 뒤 **이력 DB를 마지막에 닫는다.** H2는 기본적으로 종료 신호를 받으면 스스로 DB를 닫아 처리 중인 작업의 이력이 빠질 수 있으므로, 주소에 `DB_CLOSE_ON_EXIT=FALSE`를 넣는다.
+
+## 로그
+
+`java.util.logging`으로 콘솔과 `logs/` 파일에 남긴다. 거래 ID, 인터페이스, 단계, 결과, 걸린 시간을 적는다. 이름, 주소, 비밀번호, 요청 본문은 적지 않는다.

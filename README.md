@@ -1,0 +1,61 @@
+# order-hub
+
+쇼핑몰 주문을 받아 주문 DB, 회계 FTP, 운송 DB로 전달하는 EAI 방식의 주문 연계 프로그램이다. 시스템끼리 직접 연결하지 않고 이 프로그램이 허브 역할을 한다. 프레임워크 없이 순수 Java로 만든다.
+
+> 현재 상태: 프로젝트 뼈대까지 구현. 아직 어디에도 접속하지 않고, 설정을 읽고 검증한 뒤 끝난다. 진행 상황은 [docs/plan.md](docs/plan.md)에 있다.
+
+## 하는 일
+
+| 인터페이스 | 시작 조건 | 처리 |
+| --- | --- | --- |
+| IF-01 주문 저장 | `POST /orders` | 주문 XML → `ORDER_TB` |
+| IF-02 회계 전달 | `POST /accounting-files` | `ORDER_TB` → CSV → FTP |
+| IF-03 배송 전달 | 스케줄러 (기본 5분) | `ORDER_TB` → `SHIPMENT_TB` |
+
+모든 단계의 결과를 이력으로 남겨, 어떤 주문이 어디까지 처리됐고 왜 실패했는지 조회할 수 있다.
+
+## 핵심 설계
+
+- **배송은 빠지지도 중복되지도 않는다.** 배송을 먼저 저장하고 `STATUS`를 나중에 바꾼다. 배송 ID를 주문 ID와 같게 해서 DB의 PK가 중복을 막는다.
+- **맞지 않는 데이터가 정상 주문을 막지 않는다.** 주문자가 없는 상품만 제외하고, 이유를 응답과 이력에 남긴다.
+- **같은 XML을 두 번 보내도 중복 저장되지 않는다.** 본문 해시로 확인한다.
+
+결정과 이유는 [docs/adr](docs/adr/README.md)에 있다.
+
+## 실행 방법
+
+JDK 21이 필요하다. macOS에서 여러 버전을 쓴다면 먼저 버전을 지정한다.
+
+```bash
+export JAVA_HOME=$(/usr/libexec/java_home -v 21)
+```
+
+```bash
+./gradlew test                                   # 테스트
+./gradlew build                                  # JAR 생성
+java -jar build/libs/order-hub.jar       # 로컬 설정으로 실행
+```
+
+`--profile=provided`는 제공 환경에 연결할 때만 쓴다. 설정 방법은 [설정과 실행 환경](docs/configuration.md)에 있다.
+
+## 가정
+
+요구사항에 없어 직접 정한 내용이다.
+
+- 회계 파일은 별도 요청 API를 호출했을 때 만든다. 요청 시점의 주문 전체를 담는다.
+- 배송 전달 주기는 5분이며 설정으로 바꿀 수 있다.
+- 주문 상태는 `RECEIVED`(접수)와 `SHIPPED`(배송 전달) 두 가지다.
+- 주문 XML의 상품 1건을 주문 1건으로 저장한다.
+- 주문 1건에 배송은 1건이다.
+
+## 문서
+
+- [요구사항](docs/requirements.md)
+- [아키텍처](docs/architecture.md)
+- [데이터 모델](docs/data-model.md)
+- [인터페이스 처리 규칙](docs/interfaces.md)
+- [API 명세](docs/api.md)
+- [상세 설계](docs/detailed-design.md)
+- [설정과 실행 환경](docs/configuration.md)
+- [테스트 계획](docs/testing.md)
+- [결정 기록(ADR)](docs/adr/README.md)

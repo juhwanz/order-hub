@@ -1,0 +1,30 @@
+# 비밀 정보와 개인정보
+secrets/
+local/
+*.local.properties
+.env
+.env.*
+
+# 과제 원본 자료
+*.pptx
+*.pdf
+
+# 실행 중 생기는 파일
+data/
+logs/
+*.mv.db
+*.trace.db
+
+# 빌드
+.gradle/
+build/
+out/
+
+# IDE, OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# 개인별 도구 설정
+.claude/settings.local.json

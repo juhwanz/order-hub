@@ -1,0 +1,100 @@
+# API 명세
+
+응답은 모두 JSON(UTF-8)이다. 배송 전달(IF-03)은 API가 없고 스케줄러로만 실행한다.
+
+## `POST /orders`
+
+주문 XML을 저장한다. 본문은 EUC-KR XML이다. 같은 XML을 일부러 다시 등록하려면 `POST /orders?force=true`로 보낸다. `force`는 `true`나 `false`만 받고, 생략하면 `false`다.
+
+`201 Created`
+
+```json
+{
+  "txId": "거래 ID",
+  "savedCount": 1,
+  "orderIds": ["A001"],
+  "excluded": [
+    { "userId": "USER99", "itemId": "ITEM02", "reason": "주문자 정보가 없습니다." }
+  ]
+}
+```
+
+| 상태 | 코드 | 상황 |
+| --- | --- | --- |
+| 400 | `INVALID_XML` | XML을 읽을 수 없음 |
+| 400 | `NO_VALID_ITEM` | 저장할 상품이 없음. 응답에 `excluded`도 넣는다 |
+| 400 | `INVALID_PARAMETER` | `force` 값이 잘못됨 |
+| 409 | `DUPLICATE_REQUEST` | 이미 처리했거나 결과가 불확실한 같은 XML. 메시지에 이전 거래 ID와 상태를 넣는다 |
+| 413 | `BODY_TOO_LARGE` | 본문이 5MB를 넘음 |
+| 500 | `ORDER_SAVE_FAILED` | DB 오류 또는 주문 번호가 3회 연속 겹침. 전부 롤백됨 |
+| 500 | `ORDER_ID_EXHAUSTED` | 남은 주문 번호가 부족함. 하나도 저장하지 않음 |
+| 500 | `RESULT_UNKNOWN` | 커밋 결과를 알 수 없음. 메시지에 저장하려던 번호 범위를 넣는다 |
+| 503 | `HISTORY_UNAVAILABLE` | 이전 요청을 확인하거나 시작 이력을 남길 수 없어 처리하지 않음 |
+
+## `POST /accounting-files`
+
+회계 파일을 만들어 FTP에 올린다. 본문은 없다.
+
+`201 Created`
+
+```json
+{
+  "txId": "거래 ID",
+  "fileName": "주문목록_홍길동_20261224_150000123.csv",
+  "orderCount": 1
+}
+```
+
+주문이 없으면 `200 OK`, `fileName`은 `null`, `orderCount`는 `0`이다.
+
+| 상태 | 코드 | 상황 |
+| --- | --- | --- |
+| 500 | `ORDER_READ_FAILED` | DB 오류 |
+| 502 | `FTP_UPLOAD_FAILED` | 3회 모두 업로드 실패 |
+| 502 | `FTP_RESULT_UNKNOWN` | 올라갔는지 확인할 수 없음. 메시지에 파일명을 넣는다 |
+
+## `GET /orders/{orderId}/history`
+
+주문 하나의 처리 단계를 시간 순서로 조회한다. 이력이 없으면 404 `HISTORY_NOT_FOUND`.
+
+## `GET /history?result=FAIL&date=2026-12-24`
+
+날짜별로 결과를 조회한다. `result`는 `SUCCESS`, `FAIL`, `SKIP`, `UNKNOWN` 중 하나다. 주문 ID가 없는 오류도 여기서 확인한다. 날짜는 한국 시간 기준이다. 두 조건은 모두 필수이며, 없거나 잘못되면 400 `INVALID_PARAMETER`.
+
+두 이력 API의 응답 항목은 같다.
+
+```json
+{
+  "items": [
+    {
+      "txId": "거래 ID",
+      "ifId": "IF-03",
+      "orderId": "A001",
+      "step": "SAVE_SHIPMENT",
+      "result": "SUCCESS",
+      "refValue": "A001",
+      "message": null,
+      "createdAt": "2026-12-24T15:05:00+09:00"
+    }
+  ]
+}
+```
+
+## 공통 오류
+
+| 상태 | 코드 | 상황 |
+| --- | --- | --- |
+| 404 | `NOT_FOUND` | 없는 주소 |
+| 405 | `METHOD_NOT_ALLOWED` | 지원하지 않는 메서드 |
+| 500 | `INTERNAL_ERROR` | 예상하지 못한 오류 |
+| 503 | `HISTORY_UNAVAILABLE` | 이력 DB를 조회할 수 없음 |
+
+## 오류 응답 형식
+
+```json
+{
+  "txId": "거래 ID",
+  "code": "INVALID_XML",
+  "message": "XML을 읽을 수 없습니다."
+}
+```
