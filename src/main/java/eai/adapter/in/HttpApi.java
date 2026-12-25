@@ -8,6 +8,10 @@ import eai.flow.AccountingResult;
 import eai.flow.OrderFlow;
 import eai.flow.OrderResult;
 import eai.flow.OrderResult.Code;
+import eai.history.HistoryEntry;
+import eai.history.HistoryEntry.Result;
+import eai.history.HistoryException;
+import eai.history.HistoryStore;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -15,6 +19,10 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.time.Duration;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,6 +34,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** HTTP 요청을 받아 흐름에 넘기고 결과를 JSON으로 답한다. 주소와 상태 코드의 정본은 docs/api.md다. */
 public final class HttpApi {
@@ -39,6 +49,10 @@ public final class HttpApi {
     private static final String BODY_TIME_LIMIT = "sun.net.httpserver.maxReqTime";
     private static final String BODY_SECONDS = "30";
 
+    private static final Pattern ORDER_HISTORY = Pattern.compile("/orders/([^/]+)/history");
+    private static final int DATE_LENGTH = "yyyy-MM-dd".length();
+    private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
+
     private record Response(int status, Map<String, Object> body) {
     }
 
@@ -46,17 +60,20 @@ public final class HttpApi {
     private final ExecutorService threads;
     private final OrderFlow orders;
     private final AccountingFlow accounting;
+    private final HistoryStore history;
 
-    private HttpApi(HttpServer server, ExecutorService threads, OrderFlow orders, AccountingFlow accounting) {
+    private HttpApi(HttpServer server, ExecutorService threads, OrderFlow orders, AccountingFlow accounting,
+                    HistoryStore history) {
         this.server = server;
         this.threads = threads;
         this.orders = orders;
         this.accounting = accounting;
+        this.history = history;
     }
 
     /** 요청을 받기 시작한다. port가 0이면 비어 있는 포트를 고른다. */
-    public static HttpApi start(int port, int threadCount, OrderFlow orders, AccountingFlow accounting)
-            throws IOException {
+    public static HttpApi start(int port, int threadCount, OrderFlow orders, AccountingFlow accounting,
+                                HistoryStore history) throws IOException {
         if (System.getProperty(BODY_TIME_LIMIT) == null) {
             System.setProperty(BODY_TIME_LIMIT, BODY_SECONDS);
         }
@@ -67,7 +84,7 @@ public final class HttpApi {
         } catch (IOException e) {
             throw new IOException("HTTP 포트를 열 수 없습니다: " + port, e);
         }
-        HttpApi api = new HttpApi(server, Executors.newFixedThreadPool(threadCount), orders, accounting);
+        HttpApi api = new HttpApi(server, Executors.newFixedThreadPool(threadCount), orders, accounting, history);
         server.setExecutor(api.threads);
         server.createContext("/", api::handle);
         server.start();
@@ -112,7 +129,7 @@ public final class HttpApi {
             LOG.log(Level.SEVERE, txId + " HTTP 요청을 처리하다 예상하지 못한 오류가 났습니다.", e);
             response = error(500, txId, "INTERNAL_ERROR", "예상하지 못한 오류가 났습니다.");
         }
-        send(exchange, response);
+        send(txId, exchange, response);
     }
 
     /**
@@ -126,13 +143,23 @@ public final class HttpApi {
     }
 
     private Response route(String txId, HttpExchange exchange, byte[] body) {
-        return switch (exchange.getRequestURI().getPath()) {
+        String path = exchange.getRequestURI().getPath();
+        Matcher orderHistory = ORDER_HISTORY.matcher(path);
+        if (orderHistory.matches()) {
+            return exchange.getRequestMethod().equals("GET")
+                    ? findOrderHistory(txId, orderHistory.group(1))
+                    : methodNotAllowed(txId, exchange, "GET");
+        }
+        return switch (path) {
             case "/orders" -> exchange.getRequestMethod().equals("POST")
                     ? receiveOrders(txId, exchange.getRequestURI().getRawQuery(), body)
                     : methodNotAllowed(txId, exchange, "POST");
             case "/accounting-files" -> exchange.getRequestMethod().equals("POST")
                     ? toResponse(accounting.send())
                     : methodNotAllowed(txId, exchange, "POST");
+            case "/history" -> exchange.getRequestMethod().equals("GET")
+                    ? findHistory(txId, exchange.getRequestURI().getRawQuery())
+                    : methodNotAllowed(txId, exchange, "GET");
             default -> rejected(404, txId, "NOT_FOUND", "없는 주소입니다.");
         };
     }
@@ -150,16 +177,87 @@ public final class HttpApi {
 
     /** 값이 잘못됐거나 여러 번 나오면 빈 값. force=true는 새로 저장하게 하므로 추측하지 않는다. */
     private static Optional<Boolean> readForce(String query) {
-        List<String> found = new ArrayList<>();
-        for (String parameter : query == null ? new String[0] : query.split("&")) {
-            if (parameter.equals("force") || parameter.startsWith("force=")) {
-                found.add(parameter);
-            }
-        }
-        if (found.isEmpty() || found.equals(List.of("force=false"))) {
+        List<String> found = valuesOf(query, "force");
+        if (found.isEmpty() || found.equals(List.of("false"))) {
             return Optional.of(false);
         }
-        return found.equals(List.of("force=true")) ? Optional.of(true) : Optional.empty();
+        return found.equals(List.of("true")) ? Optional.of(true) : Optional.empty();
+    }
+
+    /** 같은 이름이 여러 번 나온 것도 알 수 있게 모두 돌려준다. */
+    private static List<String> valuesOf(String query, String name) {
+        List<String> values = new ArrayList<>();
+        for (String parameter : query == null ? new String[0] : query.split("&")) {
+            String[] nameAndValue = parameter.split("=", 2);
+            if (nameAndValue[0].equals(name)) {
+                values.add(nameAndValue.length == 2 ? nameAndValue[1] : "");
+            }
+        }
+        return values;
+    }
+
+    private Response findOrderHistory(String txId, String orderId) {
+        try {
+            List<HistoryEntry> entries = history.findByOrderId(orderId);
+            return entries.isEmpty()
+                    ? rejected(404, txId, "HISTORY_NOT_FOUND", "이 주문의 이력이 없습니다.")
+                    : toResponse(entries);
+        } catch (HistoryException e) {
+            return historyUnavailable(txId, e);
+        }
+    }
+
+    private Response findHistory(String txId, String query) {
+        List<String> results = valuesOf(query, "result");
+        List<String> dates = valuesOf(query, "date");
+        // LocalDate는 +999999999-12-31 같은 날짜도 읽는다. 다음 날을 계산할 수 없으므로 길이로 막는다.
+        if (results.size() != 1 || dates.size() != 1 || dates.getFirst().length() != DATE_LENGTH) {
+            return invalidHistoryQuery(txId);
+        }
+        Result result;
+        LocalDate date;
+        try {
+            result = Result.valueOf(results.getFirst());
+            date = LocalDate.parse(dates.getFirst());
+        } catch (IllegalArgumentException | DateTimeParseException e) {
+            return invalidHistoryQuery(txId);
+        }
+        try {
+            return toResponse(history.findByResult(result, date));
+        } catch (HistoryException e) {
+            return historyUnavailable(txId, e);
+        }
+    }
+
+    private static Response invalidHistoryQuery(String txId) {
+        return rejected(400, txId, "INVALID_PARAMETER",
+                "result는 SUCCESS, FAIL, SKIP, UNKNOWN 중 하나, date는 2026-12-24 형식으로 한 번씩 넣으세요.");
+    }
+
+    private static Response historyUnavailable(String txId, HistoryException e) {
+        LOG.log(Level.SEVERE, txId + " HTTP 이력을 조회하지 못했습니다.", e);
+        return error(503, txId, "HISTORY_UNAVAILABLE", "이력을 조회할 수 없습니다.");
+    }
+
+    private static Response toResponse(List<HistoryEntry> entries) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        // 목록이 아니라 Iterator로 넣어 보낼 때 한 건씩 바꾼다. 하루 이력이 많아도 메모리를 두 배로 쓰지 않는다.
+        body.put("items", entries.stream().map(HttpApi::toItem).iterator());
+        return new Response(200, body);
+    }
+
+    private static Map<String, Object> toItem(HistoryEntry entry) {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("txId", entry.txId());
+        item.put("ifId", entry.step().ifId());
+        item.put("orderId", entry.orderId());
+        item.put("step", entry.step());
+        item.put("result", entry.result());
+        item.put("refValue", entry.refValue());
+        item.put("message", entry.message());
+        // 이력에는 시간대 없이 한국 시각으로 저장되어 있다.
+        item.put("createdAt", DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(entry.createdAt().atZone(SEOUL)));
+        return item;
     }
 
     private static Response toResponse(OrderResult result) {
@@ -228,7 +326,7 @@ public final class HttpApi {
         return new Response(status, body);
     }
 
-    private static void send(HttpExchange exchange, Response response) throws IOException {
+    private static void send(String txId, HttpExchange exchange, Response response) throws IOException {
         exchange.getResponseHeaders().set("Content-Type", "application/json");
         // 제외 목록은 수십만 건일 수 있다. 전부 메모리에 만들지 않도록 길이를 정하지 않고(0) 만드는 대로 보낸다.
         try {
@@ -242,7 +340,8 @@ public final class HttpApi {
                 JSON.writeValue(out, response.body());
             }
         } catch (IOException e) {
-            LOG.warning(response.body().get("txId") + " HTTP 처리는 끝났지만 응답을 보내지 못했습니다.");
+            // 흐름이 만든 거래 ID가 있으면 이력과 이어지도록 그것을 적는다.
+            LOG.warning(response.body().getOrDefault("txId", txId) + " HTTP 처리는 끝났지만 응답을 보내지 못했습니다.");
             throw e;
         }
     }

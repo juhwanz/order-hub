@@ -3,12 +3,14 @@ package eai.adapter.in;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import eai.adapter.out.JdbcOrderStore;
+import eai.adapter.out.JdbcShipmentStore;
 import eai.config.AppConfig;
 import eai.flow.AccountingFileSender;
 import eai.flow.AccountingFlow;
 import eai.flow.FileSendException;
 import eai.flow.OrderFlow;
 import eai.flow.OrderStore;
+import eai.flow.ShipmentFlow;
 import eai.flow.StoreException;
 import eai.flow.StoreException.Kind;
 import eai.flow.StoreFactory;
@@ -18,6 +20,7 @@ import eai.history.HistoryEntry;
 import eai.history.HistoryEntry.Result;
 import eai.history.HistoryEntry.Step;
 import eai.history.HistoryException;
+import eai.history.HistoryStore;
 import eai.history.Reservation;
 import eai.history.WrappedHistory;
 import eai.local.LocalTables;
@@ -48,6 +51,7 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.time.Duration;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -67,6 +71,8 @@ class HttpApiTest {
     private static final Charset MS949 = Charset.forName("MS949");
     private static final AppConfig.Database DB =
             new AppConfig.Database("jdbc:h2:mem:http-api;MODE=Oracle", "tester", "test-password");
+    private static final AppConfig.Database SHIPMENT_DB =
+            new AppConfig.Database("jdbc:h2:mem:http-api-shipments;MODE=Oracle", "tester", "test-password");
     private static final String HONG = "<HEADER><USER_ID>U1</USER_ID><NAME>홍길동</NAME><ADDRESS>서울</ADDRESS></HEADER>";
     private static final String TWO_ITEMS = HONG + item("U1", "I1") + item("U1", "I2");
     /** build.gradle이 테스트에서만 짧게 줄인다. */
@@ -247,7 +253,7 @@ class HttpApiTest {
         for (String path : List.of("/", "/order", "/orders/", "/orders/A001")) {
             assertError(404, "NOT_FOUND", post(path, TWO_ITEMS));
         }
-        HttpResponse<String> get = client.send(HttpRequest.newBuilder(uri("/orders")).build(), BodyHandlers.ofString());
+        HttpResponse<String> get = get("/orders");
         assertError(405, "METHOD_NOT_ALLOWED", get);
         assertEquals("POST", get.headers().firstValue("Allow").orElse(""));
         HttpRequest head = HttpRequest.newBuilder(uri("/orders")).HEAD().build();
@@ -356,11 +362,117 @@ class HttpApiTest {
 
     @Test
     void 회계_파일_주소도_POST만_받는다() throws Exception {
-        HttpResponse<String> get =
-                client.send(HttpRequest.newBuilder(uri("/accounting-files")).build(), BodyHandlers.ofString());
-
-        assertError(405, "METHOD_NOT_ALLOWED", get);
+        assertError(405, "METHOD_NOT_ALLOWED", get("/accounting-files"));
         assertNothingProcessed();
+    }
+
+    // 이력 조회
+
+    @Test
+    void 주문_하나의_저장과_회계_전달과_배송_전달이_시간_순서로_나온다() throws Exception {
+        String savedTxId = json(post("/orders", TWO_ITEMS)).get("txId").asText();
+        String fileName = json(post("/accounting-files", "")).get("fileName").asText();
+        try (Connection shipmentDb = LocalTables.openShipments(SHIPMENT_DB)) {
+            new ShipmentFlow(HttpApiTest::openStore,
+                    () -> JdbcShipmentStore.open(SHIPMENT_DB, LocalTables.TIMEOUTS, "MY-KEY"), history).deliver();
+        }
+
+        HttpResponse<String> response = get("/orders/A001/history");
+
+        assertEquals(200, response.statusCode(), response.body());
+        JsonNode items = json(response).get("items");
+        List<String> steps = new ArrayList<>();
+        items.forEach(item -> steps.add(
+                item.get("ifId").asText() + " " + item.get("step").asText() + " " + item.get("result").asText()));
+        assertEquals(List.of("IF-01 SAVE_ORDER SUCCESS", "IF-02 UPLOAD_FTP SUCCESS",
+                "IF-03 SAVE_SHIPMENT SUCCESS", "IF-03 UPDATE_STATUS SUCCESS"), steps);
+        items.forEach(item -> assertEquals("A001", item.get("orderId").asText()));
+        assertEquals(savedTxId, items.get(0).get("txId").asText());
+        assertEquals(fileName, items.get(1).get("refValue").asText());
+    }
+
+    @Test
+    void 이력_항목은_없는_값도_null로_넣고_시각에_한국_시간대를_붙인다() throws Exception {
+        history.record(new HistoryEntry("tx-1", Step.SAVE_SHIPMENT, Result.SUCCESS, "A001", "A001", null,
+                LocalDateTime.of(2026, 12, 24, 15, 5)));
+
+        assertEquals("{\"items\":[{\"txId\":\"tx-1\",\"ifId\":\"IF-03\",\"orderId\":\"A001\",\"step\":\"SAVE_SHIPMENT\","
+                + "\"result\":\"SUCCESS\",\"refValue\":\"A001\",\"message\":null,"
+                + "\"createdAt\":\"2026-12-24T15:05:00+09:00\"}]}", get("/orders/A001/history").body());
+    }
+
+    @Test
+    void 주문자가_없는_상품과_상품이_없는_주문자를_날짜별_조회에서_찾는다() throws Exception {
+        post("/orders", SampleOrders.eucKr());
+
+        JsonNode failed = json(get("/history?result=FAIL&date=" + today())).get("items");
+        assertEquals(7, failed.size());
+        assertEquals("VALIDATE", failed.get(0).get("step").asText());
+        assertEquals("USER99/ITEM10", failed.get(0).get("refValue").asText());
+        assertTrue(failed.get(0).get("orderId").isNull());
+        assertFalse(failed.get(0).get("message").asText().isEmpty());
+
+        assertEquals(4, json(get("/history?date=" + today() + "&result=SKIP")).get("items").size());
+    }
+
+    @Test
+    void 이력이_없는_주문은_404이고_결과가_없는_날짜는_빈_목록이다() throws Exception {
+        post("/orders", TWO_ITEMS);
+
+        for (String path : List.of("/orders/A003/history", "/orders/a001/history", "/orders/%EA%B0%80/history")) {
+            assertError(404, "HISTORY_NOT_FOUND", get(path));
+        }
+        HttpResponse<String> none = get("/history?result=SUCCESS&date=" + today().minusDays(1));
+        assertEquals(200, none.statusCode(), none.body());
+        assertEquals("{\"items\":[]}", none.body());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "?", "?result=FAIL", "?date=2026-12-24", "?result=&date=2026-12-24",
+            "?result=fail&date=2026-12-24", "?result=ERROR&date=2026-12-24", "?result=FAIL&date=",
+            "?result=FAIL&date=2026-02-30", "?result=FAIL&date=20261224", "?result=FAIL&date=2026-12-24T00:00",
+            "?result=FAIL&date=%2B999999999-12-31", "?result=FAIL&date=+999999999-12-31",
+            "?result=FAIL&date=-9999-01-01", "?result=FAIL&result=SKIP&date=2026-12-24",
+            "?result=FAIL&date=2026-12-24&date=2026-12-25"})
+    void 조회_조건이_없거나_잘못되면_400이다(String query) throws Exception {
+        assertError(400, "INVALID_PARAMETER", get("/history" + query));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0000-01-01", "9999-12-31"})
+    void 형식이_맞는_날짜는_아주_멀어도_조회한다(String date) throws Exception {
+        assertEquals("{\"items\":[]}", get("/history?result=FAIL&date=" + date).body());
+    }
+
+    @Test
+    void 이력_DB를_조회할_수_없으면_503이다() throws Exception {
+        serveHistory(new WrappedHistory(history) {
+            @Override
+            public List<HistoryEntry> findByOrderId(String orderId) throws HistoryException {
+                throw new HistoryException("만든 오류", null);
+            }
+
+            @Override
+            public List<HistoryEntry> findByResult(Result result, LocalDate date) throws HistoryException {
+                throw new HistoryException("만든 오류", null);
+            }
+        });
+
+        assertError(503, "HISTORY_UNAVAILABLE", get("/orders/A001/history"));
+        assertError(503, "HISTORY_UNAVAILABLE", get("/history?result=FAIL&date=2026-12-24"));
+    }
+
+    @Test
+    void 이력_주소는_GET만_받고_비슷한_주소는_404이다() throws Exception {
+        for (String path : List.of("/history?result=FAIL&date=2026-12-24", "/orders/A001/history")) {
+            HttpResponse<String> response = post(path, "");
+            assertError(405, "METHOD_NOT_ALLOWED", response);
+            assertEquals("GET", response.headers().firstValue("Allow").orElse(""));
+        }
+        for (String path : List.of("/orders//history", "/orders/history", "/orders/A001/B/history",
+                "/orders/A001/history/", "/history/")) {
+            assertError(404, "NOT_FOUND", get(path));
+        }
     }
 
     // 끊기거나 멈춘 연결
@@ -438,7 +550,7 @@ class HttpApiTest {
 
         assertEquals(201, response.get(30, TimeUnit.SECONDS).statusCode());
         closing.get(30, TimeUnit.SECONDS);
-        assertEquals(3, history.findByResult(Result.SUCCESS, LocalDate.now(ZoneId.of("Asia/Seoul"))).stream()
+        assertEquals(3, history.findByResult(Result.SUCCESS, today()).stream()
                 .filter(entry -> entry.step() == Step.SAVE_ORDER).count());
     }
 
@@ -456,11 +568,19 @@ class HttpApiTest {
         return new AccountingFlow(stores, sender, history, "홍길동", 1);
     }
 
+    private void serveHistory(HistoryStore queried) throws IOException {
+        serve(new OrderFlow(HttpApiTest::openStore, history), accounting(HttpApiTest::openStore, UPLOADED), queried);
+    }
+
     private void serve(OrderFlow orders, AccountingFlow accounting) throws IOException {
+        serve(orders, accounting, history);
+    }
+
+    private void serve(OrderFlow orders, AccountingFlow accounting, HistoryStore queried) throws IOException {
         if (api != null) {
             api.close(SHUTDOWN_LIMIT);
         }
-        api = HttpApi.start(0, 4, orders, accounting);
+        api = HttpApi.start(0, 4, orders, accounting, queried);
     }
 
     private static OrderStore openStore() throws StoreException {
@@ -482,6 +602,14 @@ class HttpApiTest {
     private HttpResponse<String> post(String path, byte[] body) throws Exception {
         return client.send(HttpRequest.newBuilder(uri(path)).POST(BodyPublishers.ofByteArray(body)).build(),
                 BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> get(String path) throws Exception {
+        return client.send(HttpRequest.newBuilder(uri(path)).build(), BodyHandlers.ofString());
+    }
+
+    private static LocalDate today() {
+        return LocalDate.now(ZoneId.of("Asia/Seoul"));
     }
 
     private Socket connect() throws IOException {
@@ -514,7 +642,7 @@ class HttpApiTest {
     private void assertNothingProcessed() throws Exception {
         assertEquals(0, savedOrders().size());
         for (Result result : Result.values()) {
-            assertEquals(List.of(), history.findByResult(result, LocalDate.now(ZoneId.of("Asia/Seoul"))));
+            assertEquals(List.of(), history.findByResult(result, today()));
         }
     }
 

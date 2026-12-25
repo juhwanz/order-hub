@@ -87,7 +87,7 @@ public final class Main {
                     new FtpAccountingFileSender(config.ftp(), config.timeouts()), history,
                     config.applicant().name(), config.ftp().attempts());
             HttpApi http = HttpApi.start(config.server().port(), config.server().threads(),
-                    new OrderFlow(orderStores, history), accounting);
+                    new OrderFlow(orderStores, history), accounting, history);
             log().info("요청을 받습니다. 프로필: " + config.profile() + ", 주소: http://127.0.0.1:" + http.port());
             // 마지막에 시작한다. 뒤에서 시작이 실패하면 배송을 전달하던 스레드가 닫힌 이력 DB를 쓰게 된다.
             ShipmentScheduler shipments = ShipmentScheduler.start(new ShipmentFlow(orderStores,
