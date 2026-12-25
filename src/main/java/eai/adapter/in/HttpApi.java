@@ -3,6 +3,8 @@ package eai.adapter.in;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import eai.flow.AccountingFlow;
+import eai.flow.AccountingResult;
 import eai.flow.OrderFlow;
 import eai.flow.OrderResult;
 import eai.flow.OrderResult.Code;
@@ -43,15 +45,18 @@ public final class HttpApi {
     private final HttpServer server;
     private final ExecutorService threads;
     private final OrderFlow orders;
+    private final AccountingFlow accounting;
 
-    private HttpApi(HttpServer server, ExecutorService threads, OrderFlow orders) {
+    private HttpApi(HttpServer server, ExecutorService threads, OrderFlow orders, AccountingFlow accounting) {
         this.server = server;
         this.threads = threads;
         this.orders = orders;
+        this.accounting = accounting;
     }
 
     /** 요청을 받기 시작한다. port가 0이면 비어 있는 포트를 고른다. */
-    public static HttpApi start(int port, int threadCount, OrderFlow orders) throws IOException {
+    public static HttpApi start(int port, int threadCount, OrderFlow orders, AccountingFlow accounting)
+            throws IOException {
         if (System.getProperty(BODY_TIME_LIMIT) == null) {
             System.setProperty(BODY_TIME_LIMIT, BODY_SECONDS);
         }
@@ -62,7 +67,7 @@ public final class HttpApi {
         } catch (IOException e) {
             throw new IOException("HTTP 포트를 열 수 없습니다: " + port, e);
         }
-        HttpApi api = new HttpApi(server, Executors.newFixedThreadPool(threadCount), orders);
+        HttpApi api = new HttpApi(server, Executors.newFixedThreadPool(threadCount), orders, accounting);
         server.setExecutor(api.threads);
         server.createContext("/", api::handle);
         server.start();
@@ -125,6 +130,9 @@ public final class HttpApi {
             case "/orders" -> exchange.getRequestMethod().equals("POST")
                     ? receiveOrders(txId, exchange.getRequestURI().getRawQuery(), body)
                     : methodNotAllowed(txId, exchange, "POST");
+            case "/accounting-files" -> exchange.getRequestMethod().equals("POST")
+                    ? toResponse(accounting.send())
+                    : methodNotAllowed(txId, exchange, "POST");
             default -> rejected(404, txId, "NOT_FOUND", "없는 주소입니다.");
         };
     }
@@ -181,6 +189,23 @@ public final class HttpApi {
             response.body().put("orderIds", result.orderIds());
         }
         return response;
+    }
+
+    private static Response toResponse(AccountingResult result) {
+        int status = switch (result.code()) {
+            case SENT -> 201;
+            case NO_ORDER -> 200;
+            case ORDER_READ_FAILED, INTERNAL_ERROR -> 500;
+            case FTP_UPLOAD_FAILED, FTP_RESULT_UNKNOWN -> 502;
+        };
+        if (status >= 400) {
+            return error(status, result.txId(), result.code().name(), result.message());
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("txId", result.txId());
+        body.put("fileName", result.fileName());
+        body.put("orderCount", result.orderCount());
+        return new Response(status, body);
     }
 
     private static Response methodNotAllowed(String txId, HttpExchange exchange, String allowed) {

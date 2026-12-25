@@ -73,6 +73,11 @@ final class ReceiveAndDie {
         }
 
         @Override
+        public List<Order> findAll() throws StoreException {
+            return store.findAll();
+        }
+
+        @Override
         public boolean markShipped(String orderId) throws StoreException {
             return store.markShipped(orderId);
         }

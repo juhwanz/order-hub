@@ -6,12 +6,14 @@ import eai.history.H2HistoryStore;
 import eai.history.HistoryEntry;
 import eai.history.HistoryEntry.Result;
 import eai.history.HistoryEntry.Step;
+import eai.local.LocalFtpServer;
 import eai.local.LocalTables;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -142,6 +144,54 @@ class MainTest {
     }
 
     @Test
+    void 회계_파일을_요청하면_설정한_FTP에_내_이름으로_올린다() throws Exception {
+        int port = writeLocalConfig();
+        AppConfig config = AppConfig.load(NO_ARGS, dir);
+        LocalTables.openShipments(config.shipmentDb()).close();
+        try (Connection orders = LocalTables.openOrders(config.orderDb());
+             LocalFtpServer ftp = LocalFtpServer.start(config.ftp())) {
+            insertOrder(orders, config.applicant().key());
+
+            Main app = Main.start(NO_ARGS, dir);
+            try {
+                assertEquals(201, requestAccountingFile(port));
+            } finally {
+                app.stop();
+            }
+
+            assertEquals(1, ftp.files().size());
+            assertTrue(ftp.files().keySet().iterator().next().startsWith("주문목록_홍길동_"), ftp.files().toString());
+        }
+    }
+
+    /** FTP가 꺼져 있으면 1초마다 다시 올린다. 첫 실패 뒤에 종료하면 남은 시도를 하지 않아야 한다. */
+    @Test
+    void 종료하면_회계_파일의_다음_업로드_시도로_넘어가지_않는다() throws Exception {
+        int port = writeLocalConfig();
+        AppConfig config = AppConfig.load(NO_ARGS, dir);
+        LocalTables.openShipments(config.shipmentDb()).close();
+        try (Connection orders = LocalTables.openOrders(config.orderDb())) {
+            insertOrder(orders, config.applicant().key());
+
+            Main app = Main.start(NO_ARGS, dir);
+            CompletableFuture<Integer> response = CompletableFuture.supplyAsync(() -> requestAccountingFile(port));
+            // 같은 프로세스에서는 실행 중인 프로그램의 이력 DB를 함께 열 수 있다.
+            try (H2HistoryStore history = openHistory()) {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+                while (uploadFailures(history).isEmpty()) {
+                    assertTrue(System.nanoTime() < deadline, "업로드를 시도하지 않았습니다.");
+                    Thread.sleep(20);
+                }
+                app.stop();
+
+                assertEquals(502, response.get(30, TimeUnit.SECONDS));
+                // 실제로 시도한 기록에만 파일명이 있다.
+                assertEquals(1, uploadFailures(history).stream().filter(entry -> entry.refValue() != null).count());
+            }
+        }
+    }
+
+    @Test
     void 설정이_잘못되면_시작하지_않는다() {
         ConfigException e = assertThrows(ConfigException.class, () -> Main.start(NO_ARGS, dir));
         assertTrue(e.getMessage().contains("local.properties"), e.getMessage());
@@ -225,11 +275,14 @@ class MainTest {
     /** 실제 로컬 설정에서 포트와 DB 위치만 바꾼다. 실행 중인 로컬 프로그램이나 그 데이터와 섞이지 않게 한다. */
     private int writeLocalConfig() throws IOException {
         int port;
-        try (ServerSocket free = new ServerSocket(0)) {
+        int ftpPort;
+        try (ServerSocket free = new ServerSocket(0); ServerSocket freeForFtp = new ServerSocket(0)) {
             port = free.getLocalPort();
+            ftpPort = freeForFtp.getLocalPort();
         }
         String config = Files.readString(Path.of("config/local.properties"))
                 .replace("server.port=8080", "server.port=" + port)
+                .replace("ftp.port=2121", "ftp.port=" + ftpPort)
                 .replace("jdbc:h2:file:./data", "jdbc:h2:file:" + dir.toAbsolutePath() + "/data");
         Files.createDirectories(dir.resolve("config"));
         Files.writeString(dir.resolve("config/local.properties"), config);
@@ -269,6 +322,33 @@ class MainTest {
 
     private static List<HistoryEntry> today(H2HistoryStore history, Result result) throws Exception {
         return history.findByResult(result, LocalDate.now(ZoneId.of("Asia/Seoul")));
+    }
+
+    private static List<HistoryEntry> uploadFailures(H2HistoryStore history) throws Exception {
+        return today(history, Result.FAIL).stream().filter(entry -> entry.step() == Step.UPLOAD_FTP).toList();
+    }
+
+    private static void insertOrder(Connection orders, String applicantKey) throws SQLException {
+        try (PreparedStatement insert = orders.prepareStatement("INSERT INTO ORDER_TB"
+                + " (ORDER_ID, APPLICANT_KEY, ITEM_ID, ADDRESS, STATUS) VALUES ('A001', ?, 'I1', '서울', 'RECEIVED')")) {
+            insert.setString(1, applicantKey);
+            insert.executeUpdate();
+        }
+    }
+
+    private static int requestAccountingFile(int port) {
+        try {
+            HttpURLConnection connection = (HttpURLConnection)
+                    URI.create("http://127.0.0.1:" + port + "/accounting-files").toURL().openConnection();
+            connection.setRequestMethod("POST");
+            try {
+                return connection.getResponseCode();
+            } finally {
+                connection.disconnect();
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     private static int count(PreparedStatement statement) throws SQLException {

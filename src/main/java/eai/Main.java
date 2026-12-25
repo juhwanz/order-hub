@@ -2,11 +2,13 @@ package eai;
 
 import eai.adapter.in.HttpApi;
 import eai.adapter.in.ShipmentScheduler;
+import eai.adapter.out.FtpAccountingFileSender;
 import eai.adapter.out.JdbcOrderStore;
 import eai.adapter.out.JdbcShipmentStore;
 import eai.config.AppConfig;
 import eai.config.ConfigException;
 import eai.config.LogFiles;
+import eai.flow.AccountingFlow;
 import eai.flow.OrderFlow;
 import eai.flow.OrderStore;
 import eai.flow.ShipmentFlow;
@@ -28,11 +30,13 @@ public final class Main {
     private static final Duration SHUTDOWN_LIMIT = Duration.ofSeconds(60);
 
     private final HttpApi http;
+    private final AccountingFlow accounting;
     private final ShipmentScheduler shipments;
     private final H2HistoryStore history;
 
-    private Main(HttpApi http, ShipmentScheduler shipments, H2HistoryStore history) {
+    private Main(HttpApi http, AccountingFlow accounting, ShipmentScheduler shipments, H2HistoryStore history) {
         this.http = http;
+        this.accounting = accounting;
         this.shipments = shipments;
         this.history = history;
     }
@@ -79,14 +83,17 @@ public final class Main {
             String applicantKey = config.applicant().key();
             StoreFactory<OrderStore> orderStores =
                     () -> JdbcOrderStore.open(config.orderDb(), config.timeouts(), applicantKey);
-            HttpApi http = HttpApi.start(
-                    config.server().port(), config.server().threads(), new OrderFlow(orderStores, history));
+            AccountingFlow accounting = new AccountingFlow(orderStores,
+                    new FtpAccountingFileSender(config.ftp(), config.timeouts()), history,
+                    config.applicant().name(), config.ftp().attempts());
+            HttpApi http = HttpApi.start(config.server().port(), config.server().threads(),
+                    new OrderFlow(orderStores, history), accounting);
             log().info("요청을 받습니다. 프로필: " + config.profile() + ", 주소: http://127.0.0.1:" + http.port());
             // 마지막에 시작한다. 뒤에서 시작이 실패하면 배송을 전달하던 스레드가 닫힌 이력 DB를 쓰게 된다.
             ShipmentScheduler shipments = ShipmentScheduler.start(new ShipmentFlow(orderStores,
                     () -> JdbcShipmentStore.open(config.shipmentDb(), config.timeouts(), applicantKey), history),
                     config.shipmentInterval());
-            return new Main(http, shipments, history);
+            return new Main(http, accounting, shipments, history);
         } catch (HistoryException | IOException | RuntimeException e) {
             try (history) {
                 throw e;
@@ -98,8 +105,9 @@ public final class Main {
     public void stop() {
         log().info("종료를 시작합니다. 받은 요청과 배송 전달이 끝나기를 기다립니다.");
         long startedAt = System.nanoTime();
-        // 요청을 기다리는 동안 배송이 다음 주문으로 넘어가지 않게 둘 다 먼저 멈추게 한다.
+        // 기다리는 동안 배송은 다음 주문으로, 회계 전달은 다음 업로드 시도로 넘어가지 않게 먼저 알린다.
         shipments.requestStop();
+        accounting.requestStop();
         http.close(SHUTDOWN_LIMIT);
         shipments.close(SHUTDOWN_LIMIT.minusNanos(System.nanoTime() - startedAt));
         try {

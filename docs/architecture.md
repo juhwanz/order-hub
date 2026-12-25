@@ -77,7 +77,7 @@ flowchart LR
 | 주기 실행 | `ScheduledExecutorService` |
 | DB | JDBC, Oracle 드라이버 |
 | 이력 DB, 로컬 테스트 DB | H2 |
-| FTP | Apache Commons Net |
+| FTP | Apache Commons Net (내부에서 쓰는 Commons IO가 함께 들어온다) |
 | JSON | Jackson |
 | 테스트 | JUnit 5, 테스트용 FTP 서버 (MockFtpServer) |
 

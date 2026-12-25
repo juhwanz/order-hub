@@ -4,10 +4,14 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import eai.adapter.out.JdbcOrderStore;
 import eai.config.AppConfig;
+import eai.flow.AccountingFileSender;
+import eai.flow.AccountingFlow;
+import eai.flow.FileSendException;
 import eai.flow.OrderFlow;
 import eai.flow.OrderStore;
 import eai.flow.StoreException;
 import eai.flow.StoreException.Kind;
+import eai.flow.StoreFactory;
 import eai.flow.WrappedStore;
 import eai.history.H2HistoryStore;
 import eai.history.HistoryEntry;
@@ -67,6 +71,9 @@ class HttpApiTest {
     private static final String TWO_ITEMS = HONG + item("U1", "I1") + item("U1", "I2");
     /** build.gradle이 테스트에서만 짧게 줄인다. */
     private static final int BODY_SECONDS = Integer.getInteger("sun.net.httpserver.maxReqTime", 30);
+
+    private static final AccountingFileSender UPLOADED = (fileName, content) -> {
+    };
 
     private static final Duration SHUTDOWN_LIMIT = Duration.ofSeconds(60);
 
@@ -263,6 +270,67 @@ class HttpApiTest {
         assertEquals(2, savedOrders().size());
     }
 
+    // 회계 파일
+
+    @Test
+    void 회계_파일을_요청하면_201과_파일명과_주문_건수를_돌려준다() throws Exception {
+        post("/orders", TWO_ITEMS);
+
+        HttpResponse<String> response = post("/accounting-files", "");
+
+        assertEquals(201, response.statusCode(), response.body());
+        JsonNode body = json(response);
+        assertFalse(body.get("txId").asText().isEmpty());
+        assertTrue(body.get("fileName").asText().startsWith("주문목록_홍길동_"), response.body());
+        assertEquals(2, body.get("orderCount").asInt());
+    }
+
+    @Test
+    void 주문이_없으면_파일명_없이_200이다() throws Exception {
+        HttpResponse<String> response = post("/accounting-files", "");
+
+        assertEquals(200, response.statusCode(), response.body());
+        assertTrue(json(response).get("fileName").isNull());
+        assertEquals(0, json(response).get("orderCount").asInt());
+    }
+
+    @Test
+    void 회계_파일을_올리지_못하면_원인마다_다른_코드로_답한다() throws Exception {
+        post("/orders", TWO_ITEMS);
+        serveAccounting(HttpApiTest::openStore, (fileName, content) -> {
+            throw new FileSendException(FileSendException.Kind.NOT_COMPLETED, "만든 오류");
+        });
+        assertError(502, "FTP_UPLOAD_FAILED", post("/accounting-files", ""));
+
+        serveAccounting(HttpApiTest::openStore, (fileName, content) -> {
+            throw new FileSendException(FileSendException.Kind.UNKNOWN, "만든 오류");
+        });
+        HttpResponse<String> unknown = post("/accounting-files", "");
+        assertError(502, "FTP_RESULT_UNKNOWN", unknown);
+        assertTrue(json(unknown).get("message").asText().contains("주문목록_홍길동_"), unknown.body());
+
+        serveAccounting(() -> {
+            throw new StoreException(Kind.CONNECTION, "만든 오류");
+        }, UPLOADED);
+        assertError(500, "ORDER_READ_FAILED", post("/accounting-files", ""));
+
+        serveAccounting(() -> {
+            throw new IllegalStateException("밖으로 나가면 안 되는 내용");
+        }, UPLOADED);
+        HttpResponse<String> unexpected = post("/accounting-files", "");
+        assertError(500, "INTERNAL_ERROR", unexpected);
+        assertFalse(unexpected.body().contains("밖으로"), unexpected.body());
+    }
+
+    @Test
+    void 회계_파일_주소도_POST만_받는다() throws Exception {
+        HttpResponse<String> get =
+                client.send(HttpRequest.newBuilder(uri("/accounting-files")).build(), BodyHandlers.ofString());
+
+        assertError(405, "METHOD_NOT_ALLOWED", get);
+        assertNothingProcessed();
+    }
+
     // 끊기거나 멈춘 연결
 
     /** 잘린 본문도 그대로는 올바른 XML이다. 처리하면 전체를 다시 보냈을 때 첫 상품이 중복된다. */
@@ -345,10 +413,22 @@ class HttpApiTest {
     // 도우미
 
     private void serve(OrderFlow orders) throws IOException {
+        serve(orders, accounting(HttpApiTest::openStore, UPLOADED));
+    }
+
+    private void serveAccounting(StoreFactory<OrderStore> stores, AccountingFileSender sender) throws IOException {
+        serve(new OrderFlow(HttpApiTest::openStore, history), accounting(stores, sender));
+    }
+
+    private AccountingFlow accounting(StoreFactory<OrderStore> stores, AccountingFileSender sender) {
+        return new AccountingFlow(stores, sender, history, "홍길동", 1);
+    }
+
+    private void serve(OrderFlow orders, AccountingFlow accounting) throws IOException {
         if (api != null) {
             api.close(SHUTDOWN_LIMIT);
         }
-        api = HttpApi.start(0, 4, orders);
+        api = HttpApi.start(0, 4, orders, accounting);
     }
 
     private static OrderStore openStore() throws StoreException {

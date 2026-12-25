@@ -9,6 +9,8 @@ repositories {
 dependencies {
     implementation 'com.fasterxml.jackson.core:jackson-databind:2.23.1'
 
+    implementation 'commons-net:commons-net:3.13.0'
+
     // 코드는 JDBC만 쓴다. 드라이버는 실행할 때만 필요하다.
     // 드라이버를 추가하거나 빼면 src/main/resources/META-INF/services/java.sql.Driver도 고친다.
     runtimeOnly 'com.h2database:h2:2.6.260'
@@ -18,8 +20,7 @@ dependencies {
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 
-    // 제공 환경을 대신하는 테스트용 FTP와 그것을 확인할 클라이언트. 제출용 JAR에는 들어가지 않는다.
-    testImplementation 'commons-net:commons-net:3.13.0'
+    // 제공 환경을 대신하는 테스트용 FTP. 제출용 JAR에는 들어가지 않는다.
     testImplementation 'org.mockftpserver:MockFtpServer:3.2.0'
 }
 
@@ -50,7 +51,8 @@ jar {
     // 같은 이름의 파일이 겹치면 빌드를 멈춘다. 필요한 파일이 조용히 빠지는 것을 막는다.
     duplicatesStrategy = DuplicatesStrategy.FAIL
     // 라이선스와 모듈 정보는 실행에 쓰이지 않아 하나만 있어도 된다.
-    filesMatching(['META-INF/LICENSE', 'META-INF/NOTICE', '**/module-info.class']) {
+    filesMatching(['META-INF/LICENSE', 'META-INF/LICENSE.txt', 'META-INF/NOTICE', 'META-INF/NOTICE.txt',
+                   '**/module-info.class']) {
         duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     }
 }

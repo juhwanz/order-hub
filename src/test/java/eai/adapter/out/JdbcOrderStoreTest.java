@@ -17,6 +17,7 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -85,6 +86,22 @@ class JdbcOrderStoreTest {
             assertTrue(mine.markShipped("A001"));
             assertEquals(1, other.findReceived().size());
         }
+    }
+
+    @Test
+    void 전달_여부와_관계없이_내_주문_전체를_생성_일시와_함께_번호_순서로_조회한다() throws Exception {
+        try (JdbcOrderStore other = JdbcOrderStore.open(DB, LocalTables.TIMEOUTS, "OTHER-KEY")) {
+            other.insertAll(List.of(new Order("A003", SHIRT)));
+        }
+        mine.insertAll(List.of(new Order("A002", SHIRT), new Order("A001", SHIRT)));
+        mine.markShipped("A001");
+        LocalDateTime created = LocalDateTime.of(2026, 1, 2, 3, 4, 5);
+        try (PreparedStatement update = kept.prepareStatement("UPDATE ORDER_TB SET CREATE_TIME = ?")) {
+            update.setObject(1, created);
+            update.executeUpdate();
+        }
+
+        assertEquals(List.of(new Order("A001", SHIRT, created), new Order("A002", SHIRT, created)), mine.findAll());
     }
 
     @Test

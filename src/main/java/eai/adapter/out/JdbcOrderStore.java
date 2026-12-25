@@ -10,6 +10,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -27,6 +28,11 @@ public final class JdbcOrderStore implements OrderStore {
             """;
     private static final String FIND_BY_ID_RANGE = SELECT_MINE + "AND ORDER_ID BETWEEN ? AND ? ORDER BY ORDER_ID";
     private static final String FIND_RECEIVED = SELECT_MINE + "AND STATUS = 'RECEIVED' ORDER BY ORDER_ID";
+
+    private static final String FIND_ALL = """
+            SELECT ORDER_ID, USER_ID, ITEM_ID, NAME, ADDRESS, ITEM_NAME, PRICE, CREATE_TIME
+            FROM ORDER_TB WHERE APPLICANT_KEY = ? ORDER BY ORDER_ID
+            """;
 
     // CREATE_TIME을 넣으면 DB의 기본값이 적용되지 않는다.
     private static final String INSERT = """
@@ -88,16 +94,37 @@ public final class JdbcOrderStore implements OrderStore {
             List<Order> orders = new ArrayList<>();
             try (ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {
-                    orders.add(new Order(rows.getString("ORDER_ID"), new OrderContent(
-                            rows.getString("USER_ID"), rows.getString("ITEM_ID"),
-                            rows.getString("NAME"), rows.getString("ADDRESS"),
-                            rows.getString("ITEM_NAME"), rows.getString("PRICE"))));
+                    orders.add(new Order(rows.getString("ORDER_ID"), content(rows)));
                 }
             }
             return orders;
         } catch (SQLException e) {
             throw JdbcSession.failure("주문을 조회할 수 없습니다.", e);
         }
+    }
+
+    @Override
+    public List<Order> findAll() throws StoreException {
+        try (PreparedStatement statement = session.prepare(FIND_ALL)) {
+            statement.setString(1, applicantKey);
+            List<Order> orders = new ArrayList<>();
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    orders.add(new Order(rows.getString("ORDER_ID"), content(rows),
+                            rows.getObject("CREATE_TIME", LocalDateTime.class)));
+                }
+            }
+            return orders;
+        } catch (SQLException e) {
+            throw JdbcSession.failure("주문을 조회할 수 없습니다.", e);
+        }
+    }
+
+    private static OrderContent content(ResultSet rows) throws SQLException {
+        return new OrderContent(
+                rows.getString("USER_ID"), rows.getString("ITEM_ID"),
+                rows.getString("NAME"), rows.getString("ADDRESS"),
+                rows.getString("ITEM_NAME"), rows.getString("PRICE"));
     }
 
     @Override

@@ -34,6 +34,11 @@ public class WrappedStore implements OrderStore {
     }
 
     @Override
+    public List<Order> findAll() throws StoreException {
+        return store.findAll();
+    }
+
+    @Override
     public boolean markShipped(String orderId) throws StoreException {
         return store.markShipped(orderId);
     }

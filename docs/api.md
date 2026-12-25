@@ -60,7 +60,7 @@
 | 상태 | 코드 | 상황 |
 | --- | --- | --- |
 | 500 | `ORDER_READ_FAILED` | DB 오류 |
-| 502 | `FTP_UPLOAD_FAILED` | 3회 모두 업로드 실패 |
+| 502 | `FTP_UPLOAD_FAILED` | 3회 모두 업로드 실패, 또는 종료 요청을 받아 더 올리지 않음 |
 | 502 | `FTP_RESULT_UNKNOWN` | 올라갔는지 확인할 수 없음. 메시지에 파일명을 넣는다 |
 
 ## `GET /orders/{orderId}/history`

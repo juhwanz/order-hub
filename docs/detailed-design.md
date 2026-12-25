@@ -21,6 +21,7 @@
 | `eai.flow` | `OrderFlow` | IF-01 |
 | | `OrderResult` | IF-01의 처리 결과. HTTP 상태 코드는 `HttpApi`가 정한다. 새로 저장했는지, 전에 저장된 것을 확인만 했는지도 담는다 |
 | | `AccountingFlow` | IF-02 |
+| | `AccountingResult` | IF-02의 처리 결과. HTTP 상태 코드는 `HttpApi`가 정한다 |
 | | `ShipmentFlow` | IF-03 |
 | | `OrderStore`, `ShipmentStore`, `AccountingFileSender`, `StoreFactory` | 외부 접속용 인터페이스 |
 | | `StoreException`, `FileSendException` | 외부 접속 오류 |
@@ -34,7 +35,7 @@
 | | `ShipmentMapper` | 주문 → 배송. 배송 ID를 주문 ID와 같게 정한다 |
 | | `OrderCsvWriter` | 주문 목록 → CSV |
 | `eai.model` | `OrderContent` | 번호를 받기 전의 주문 내용 6개 항목. 이미 저장된 주문과 비교할 때도 쓴다 |
-| | `Order`, `Shipment` | 데이터 (`record`) |
+| | `Order`, `Shipment` | 데이터 (`record`). `Order`의 생성 일시는 회계 파일에만 필요해 `findAll`로 조회할 때만 채운다 |
 | `eai.history` | `HistoryStore` | 이력 저장과 조회 인터페이스 |
 | | `H2HistoryStore` | H2 구현. 시작할 때 테이블 생성 |
 | | `HistoryEntry`, `Reservation`, `HistoryException` | 이력 한 줄, 같은 본문이 예약한 번호, 이력 DB 오류 |
@@ -111,9 +112,11 @@ IF-03에서 접속하거나 주문을 조회하다 난 오류는 `kind`와 관�
 
 IF-01에서 끝나지 않은 예약이 있으면 `CONNECTION`과 `OTHER`도 `UNKNOWN` 기록 후 500 `RESULT_UNKNOWN`이다. 이전 시도에서 저장됐을 수 있기 때문이다.
 
-`FileSendException`은 `NOT_COMPLETED`(전송 전 실패, 파일이 없음, 크기가 다름. 재시도 가능)와 `UNKNOWN`(확인 불가, 재시도 안 함)으로 구분한다.
+`FileSendException`은 `NOT_COMPLETED`(전송 전 실패, 파일이 없음, 크기가 다름. 재시도 가능)와 `UNKNOWN`(확인 불가, 재시도 안 함)으로 구분한다. `StoreException`처럼 원인 예외를 담지 않고 예외 종류와 FTP 응답 코드만 옮긴다.
 
-예상하지 못한 예외는 HTTP 요청이면 500 `INTERNAL_ERROR`로 응답하고 로그에 남긴다. IF-01에서 번호를 예약한 뒤라면 `RESULT_UNKNOWN`이다. IF-03은 그 주문을 `UNKNOWN`으로 남기고 다음 주문으로 넘어간다. 오류 메시지에 SQL, 접속 주소, 개인정보를 넣지 않는다.
+`FTPClient`는 목록 조회를 거부당하면 예외 없이 빈 목록을 주고, 해석하지 못한 줄은 알리지 않고 뺀다. 그대로 믿으면 올라간 파일을 없다고 보고 또 올리게 된다. 그래서 응답 코드를 따로 확인하고, 읽지 못한 줄이 있으면 파일이 없다고 단정하지 않는다. 전송이나 목록 조회 중 연결에 문제가 생기면 새 연결로 한 번 더 확인한다. 쓰던 연결은 늦게 온 응답을 다음 명령의 답으로 읽을 수 있기 때문이다.
+
+예상하지 못한 예외는 HTTP 요청이면 500 `INTERNAL_ERROR`로 응답하고 로그에 남긴다. IF-01에서 번호를 예약한 뒤라면 `RESULT_UNKNOWN`이다. IF-02에서 파일을 올리다 났으면 올라갔을 수 있으므로 `FTP_RESULT_UNKNOWN`이다. IF-03은 그 주문을 `UNKNOWN`으로 남기고 다음 주문으로 넘어간다. 오류 메시지에 SQL, 접속 주소, 개인정보를 넣지 않는다.
 
 ## SQL
 
@@ -131,7 +134,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'RECEIVED');
 SELECT ORDER_ID, USER_ID, ITEM_ID, NAME, ADDRESS, ITEM_NAME, PRICE
 FROM ORDER_TB WHERE APPLICANT_KEY = ? AND STATUS = 'RECEIVED' ORDER BY ORDER_ID;
 
-SELECT ORDER_ID, USER_ID, ITEM_ID, NAME, ADDRESS, ITEM_NAME, PRICE, STATUS, CREATE_TIME
+SELECT ORDER_ID, USER_ID, ITEM_ID, NAME, ADDRESS, ITEM_NAME, PRICE, CREATE_TIME
 FROM ORDER_TB WHERE APPLICANT_KEY = ? ORDER BY ORDER_ID;
 
 UPDATE ORDER_TB SET STATUS = 'SHIPPED'
@@ -181,6 +184,8 @@ CREATE INDEX IF NOT EXISTS IX_HISTORY_TX     ON INTERFACE_HISTORY (TX_ID);
 | 이력 DB | 작업마다 연결을 열고 닫음. 이와 별도로 연결 하나를 종료할 때까지 열어 둠 |
 | 프로그램 중복 실행 | 같은 이력 DB 파일은 한 프로세스만 열 수 있음. 두 번째 프로그램은 시작하지 못함 |
 
+**남은 한계**: IF-02의 잠금을 기다리는 요청도 HTTP 스레드를 하나씩 차지한다. FTP가 답하지 않는 동안 회계 파일을 스레드 수(4)만큼 동시에 요청하면 주문 요청이 30초 넘게 기다리다 끊긴다. 답하지 않는 FTP로 재현해 보니 3개까지는 주문이 바로 저장됐고, 4개에서는 약 31초 뒤 응답 없이 끊겼으며 로그도 남지 않았다. 끊긴 주문은 처리되지 않았고, 같은 XML을 다시 보내자 새로 저장됐다.
+
 이력 DB 연결 하나를 계속 열어 두는 이유: H2는 마지막 연결이 닫히면 DB를 닫고 파일 잠금도 푼다. 그 사이에 두 번째 프로그램이 시작할 수 있다. `AUTO_SERVER`는 여러 프로세스의 접속을 허용하므로 쓰지 않는다. ([ADR-0010](adr/0010-single-process-by-history-lock.md))
 
 이력을 저장할 때마다 `CHECKPOINT SYNC`를 실행한다. 함께 남길 여러 건은 한 트랜잭션으로 저장하고 한 번만 실행한다. 건수에 한계가 없는 `VALIDATE`는 메모리가 부족해지지 않도록 1,000건씩 나눈다. ([ADR-0015](adr/0015-write-history-together.md)) H2는 기본적으로 커밋한 내용을 파일에 조금 늦게 쓴다. 그 사이에 멈추면 IF-01의 번호 예약이 사라져 같은 번호로 다시 저장할 수 없다. 이 명령은 디스크에 실제로 쓸 때까지 기다리므로 정전에도 대비할 수 있다. 개발 PC에서 한 번에 약 5ms가 걸린다. 프로그램 강제 종료는 테스트로 확인했다. 정전은 디스크 쓰기를 요청하는 것까지만 확인했고, 디스크가 요청을 지키지 않거나 고장 나면 막을 수 없다.
@@ -190,6 +195,8 @@ CREATE INDEX IF NOT EXISTS IX_HISTORY_TX     ON INTERFACE_HISTORY (TX_ID);
 DB 시간 제한은 Oracle 드라이버의 접속 속성(`oracle.net.CONNECT_TIMEOUT`, `oracle.jdbc.ReadTimeout`, 밀리초)으로 건다. H2는 모르는 속성이 있으면 접속을 거부하므로 넣지 않는다. 응답하지 않는 로컬 소켓에 접속해 보니 `CONNECT_TIMEOUT`은 TCP 연결까지만 적용되고, 로그인 응답을 기다리는 시간은 `ReadTimeout`만 끊었다. 둘 다 있어야 한다.
 
 Oracle 드라이버는 포트가 닫혀 있을 때 접속 오류를 뜻하는 SQLState `08`이 아니라 `66000`을 준다. 그래서 접속하다 난 오류는 코드를 보지 않고 모두 `CONNECTION`으로 본다.
+
+FTP도 제어 연결과 데이터 연결에 접속 제한과 응답 제한을 모두 건다. 단, 데이터를 보내는 동안에는 Java 소켓에 시간 제한이 없다. 연결은 유지한 채 데이터를 받지 않는 서버를 만나면, 파일이 소켓 버퍼보다 클 때 끝나지 않을 수 있다.
 
 단일 JAR에는 두 드라이버의 등록 파일(`META-INF/services/java.sql.Driver`)이 하나만 들어갈 수 있다. 드라이버에 든 파일은 빼고, 둘을 모두 적은 `src/main/resources`의 파일을 넣는다.
 

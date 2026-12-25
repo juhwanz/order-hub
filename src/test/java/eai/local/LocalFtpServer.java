@@ -12,6 +12,7 @@ import org.mockftpserver.fake.UserAccount;
 import org.mockftpserver.fake.command.AbstractFakeCommandHandler;
 import org.mockftpserver.fake.command.StorCommandHandler;
 import org.mockftpserver.fake.filesystem.DirectoryEntry;
+import org.mockftpserver.fake.filesystem.FileEntry;
 import org.mockftpserver.fake.filesystem.FileSystemEntry;
 import org.mockftpserver.fake.filesystem.UnixFakeFileSystem;
 
@@ -25,23 +26,27 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.UnaryOperator;
 
 /** 회계 FTP를 대신하는 서버. 올린 파일은 메모리에만 있고 끝나면 사라진다. */
-final class LocalFtpServer implements AutoCloseable {
+public final class LocalFtpServer implements AutoCloseable {
 
     private static final List<String> UNSUPPORTED_FILE_COMMANDS = List.of(
             CommandNames.RETR, CommandNames.DELE, CommandNames.RNFR, CommandNames.RNTO,
             CommandNames.APPE, CommandNames.STOU, CommandNames.MKD, CommandNames.RMD);
 
     private final FakeFtpServer server;
+    private final String directory;
 
-    private LocalFtpServer(FakeFtpServer server) {
+    private LocalFtpServer(FakeFtpServer server, String directory) {
         this.server = server;
+        this.directory = directory;
     }
 
     /** 포트에 0을 넣으면 비어 있는 포트를 쓴다. */
-    static LocalFtpServer start(AppConfig.Ftp settings) throws IOException {
+    public static LocalFtpServer start(AppConfig.Ftp settings) throws IOException {
         UploadFileSystem files = new UploadFileSystem();
         files.add(new DirectoryEntry(settings.directory()));
 
@@ -58,11 +63,26 @@ final class LocalFtpServer implements AutoCloseable {
             server.setCommandHandler(command, unsupported);
         }
         server.start();
-        return new LocalFtpServer(server);
+        return new LocalFtpServer(server, settings.directory());
     }
 
-    int port() {
+    public int port() {
         return server.getServerControlPort();
+    }
+
+    /** 올라온 파일의 이름과 내용. */
+    public Map<String, byte[]> files() throws IOException {
+        Map<String, byte[]> files = new TreeMap<>();
+        for (Object entry : server.getFileSystem().listFiles(directory)) {
+            FileEntry file = (FileEntry) entry;
+            files.put(file.getName(), file.createInputStream().readAllBytes());
+        }
+        return files;
+    }
+
+    /** 명령 하나의 처리를 바꾼다. 테스트에서 진짜 처리 앞뒤에 오류를 끼워 넣는다. */
+    public void intercept(String command, UnaryOperator<CommandHandler> change) {
+        server.setCommandHandler(command, change.apply(server.getCommandHandler(command)));
     }
 
     @Override

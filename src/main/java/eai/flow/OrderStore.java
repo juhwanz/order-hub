@@ -20,6 +20,9 @@ public interface OrderStore extends AutoCloseable {
     /** 아직 전달하지 않은(STATUS가 RECEIVED인) 주문. ORDER_ID 순서. */
     List<Order> findReceived() throws StoreException;
 
+    /** 전달 여부와 관계없이 모든 주문. ORDER_ID 순서. createTime까지 채운다. */
+    List<Order> findAll() throws StoreException;
+
     /** RECEIVED일 때만 SHIPPED로 바꾸고 커밋한다. 바꿨으면 true. */
     boolean markShipped(String orderId) throws StoreException;
 
