@@ -30,22 +30,24 @@ public final class RunLocal {
             System.out.println("로컬 DB와 샘플을 준비했습니다: " + SAMPLE);
             System.out.println("테스트용 FTP: 127.0.0.1:" + ftp.port() + " (끝내려면 Ctrl+C)");
 
-            Main.main(local);
-            waitForShutdown();
+            Main app = Main.launch(local);
+            waitForShutdown(app);
         }
     }
 
-    private static void waitForShutdown() throws InterruptedException {
-        CountDownLatch shutdown = new CountDownLatch(1);
+    /** 종료 신호를 받으면 프로그램을 먼저 끝낸다. 처리 중인 요청이 쓰는 DB와 FTP는 그다음에 닫는다. */
+    private static void waitForShutdown(Main app) throws InterruptedException {
+        CountDownLatch stopped = new CountDownLatch(1);
         Thread launcher = Thread.currentThread();
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            shutdown.countDown();
+            app.stop();
+            stopped.countDown();
             try {
                 launcher.join(5000);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
         }, "run-local-shutdown"));
-        shutdown.await();
+        stopped.await();
     }
 }

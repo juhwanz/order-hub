@@ -9,8 +9,8 @@ import eai.history.HistoryEntry;
 import eai.history.HistoryEntry.Result;
 import eai.history.HistoryEntry.Step;
 import eai.history.HistoryException;
-import eai.history.HistoryStore;
 import eai.history.Reservation;
+import eai.history.WrappedHistory;
 import eai.local.LocalTables;
 import eai.local.SampleOrders;
 import eai.model.Order;
@@ -588,72 +588,6 @@ class OrderFlowTest {
                 super.recordAll(entries);
             }
         });
-    }
-
-    private static class WrappedStore implements OrderStore {
-        private final OrderStore store;
-
-        WrappedStore(OrderStore store) {
-            this.store = store;
-        }
-
-        @Override
-        public Optional<String> findLastOrderId() throws StoreException {
-            return store.findLastOrderId();
-        }
-
-        @Override
-        public List<Order> findByIdRange(String first, String last) throws StoreException {
-            return store.findByIdRange(first, last);
-        }
-
-        @Override
-        public void insertAll(List<Order> orders) throws StoreException {
-            store.insertAll(orders);
-        }
-
-        @Override
-        public void close() {
-            store.close();
-        }
-    }
-
-    private static class WrappedHistory implements HistoryStore {
-        private final HistoryStore history;
-
-        WrappedHistory(HistoryStore history) {
-            this.history = history;
-        }
-
-        @Override
-        public void record(HistoryEntry entry) throws HistoryException {
-            recordAll(List.of(entry));
-        }
-
-        @Override
-        public void recordAll(List<HistoryEntry> entries) throws HistoryException {
-            history.recordAll(entries);
-        }
-
-        @Override
-        public Optional<Reservation> findLastReservation(String bodyHash) throws HistoryException {
-            return history.findLastReservation(bodyHash);
-        }
-
-        @Override
-        public Optional<String> findLastReservedOrderId() throws HistoryException {
-            return history.findLastReservedOrderId();
-        }
-
-        @Override
-        public List<HistoryEntry> findByOrderId(String orderId) throws HistoryException {
-            return history.findByOrderId(orderId);
-        }
-
-        @Override
-        public List<HistoryEntry> findByResult(Result result, LocalDate date) throws HistoryException {
-            return history.findByResult(result, date);
-        }
     }
 
     private static OrderStore openStore() throws StoreException {

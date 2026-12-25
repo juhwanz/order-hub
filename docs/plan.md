@@ -11,7 +11,7 @@
 | 3-1 | 접속 정보 받기 도구 | 가짜 API로 `FetchSettingsTest` 통과. 실제 실행은 9번 전에 사용자가 직접 한다 | 완료 |
 | 4-1 | IF-01 XML 읽기와 검증 | 가짜 샘플에서 정상 63건, 제외 7건, 상품 없는 주문자 4명. 인코딩, 깨진 XML, 맞지 않는 데이터 테스트 통과 | 완료 |
 | 4-2 | IF-01 번호 예약과 저장 | 예약, 재전송, 강제 종료 테스트 통과. 3번에서 만든 이력 코드 변경 포함 | 완료 |
-| 4-3 | IF-01 `POST /orders` | HTTP로 IF-01 테스트 전체 통과. 요청 시간 제한과 종료 처리 포함 | 대기 |
+| 4-3 | IF-01 `POST /orders` | HTTP로 IF-01 테스트 전체 통과. 요청 시간 제한과 종료 처리 포함 | 완료 |
 | 5 | IF-03 배송 전달 | IF-03 테스트 통과. 중단 복구와 동시 실행 포함 | 대기 |
 | 6 | IF-02 회계 전달 | IF-02 테스트 통과 | 대기 |
 | 7 | 이력 조회 API | 주문별, 실패별 조회 | 대기 |
@@ -33,16 +33,12 @@
 
 작업을 끝내거나 중단할 때 다음 작업자가 알아야 할 것만 적는다.
 
-- 4-2번에서 `OrderFlow.receive(본문, force)`까지 만들었다. 4-3번은 `OrderResult.Code`를 `docs/api.md`의 상태 코드로 바꾸고 `Main`에서 `OrderFlow`를 연결하면 된다. `docs/testing.md`의 IF-01에서 체크하지 않은 항목은 HTTP로 확인한다.
 - `OrderStore`에는 IF-01에 필요한 메서드만 있다. `findReceived`, `markShipped`는 5번, `findAll`과 `Order`의 `CREATE_TIME`은 6번에서 추가한다.
 - 5번: DB 시간 제한은 Oracle 드라이버를 추가할 때 `JdbcOrderStore.open`에도 넣는다. Oracle의 PK 중복 코드(1)는 실제 Oracle로 확인하지 못했다.
 - 9번 전에 **사용자가** 제공 DB의 문자 집합을 조회한다: `SELECT VALUE FROM NLS_DATABASE_PARAMETERS WHERE PARAMETER = 'NLS_CHARACTERSET'`. `AL32UTF8`이나 `KO16MSWIN949`면 문제없다. MS949로 쓸 수 없는 글자는 `OrderAssembler`가 제외하기 때문이다. `KO16KSC5601`처럼 더 좁으면 `똠` 같은 글자가 바뀌어 저장되므로 제외 기준도 EUC-KR로 좁힌다.
 - 8번: 로컬 주문 DB와 운송 DB(H2)는 커밋한 내용을 늦게 쓴다. 커밋 직후 강제로 끝내면 Oracle과 달리 커밋한 주문이 사라져 대조가 틀릴 수 있다. 강제 종료를 시험하기 전에 `config/local.properties`의 DB 주소에 `;WRITE_DELAY=0`을 넣을지 정한다. 4-2번의 강제 종료 테스트에는 넣었다.
-- 4-3번이 끝나면 바로 **사용자가 직접** 실제 샘플을 로컬 프로그램(`local` 프로필)에 한 번 보내 63건 저장, 7건 제외, 상품 없는 주문자 4명인지 확인한다. 지금까지는 가짜 샘플로만 확인했다.
-- 4-3번: 필요한 최소 메모리를 재서 실행 방법에 `-Xmx`로 적는다. 5MB를 빈 `<ITEM/>`으로 채운 요청(약 71만 건)은 `OrderFlow`까지 200MB면 처리되지만 128MB에서는 XML을 읽다가 메모리가 부족해진다. 응답에 넣을 제외 목록만큼 더 필요하다. 메모리가 부족해지면 이력 DB가 닫힐 수 있으므로, `OutOfMemoryError` 뒤에 계속 요청을 받지 않게 할지도 정한다.
-- 4-3번: 본문이 중간에 끊기면 `HttpServer`의 본문 읽기가 `IOException`을 던진다(Java 21.0.13에서 임시 코드로 확인). 이때 읽은 부분을 처리하지 않는다. 이유는 `docs/interfaces.md`의 "정해진 구조"에 있다.
-- 4-3번: HTTP 본문 시간 제한은 `sun.net.httpserver.maxReqTime`으로 된다. 임시 코드로 확인했다. 서버를 만들기 전에 넣어야 한다.
-- 4, 5번: 종료 기능을 만들 때 `shutdownNow()`를 쓰지 않는다. 이유는 `docs/detailed-design.md`의 "시작과 종료"에 있다.
+- 실제 샘플을 로컬 프로그램에 보내 63건 저장, 7건 제외를 확인했다(2026-12-25). 상품 없는 주문자 4명은 이력에만 남으므로 7번을 만든 뒤 확인한다. 접속 정보 파일도 이미 만들었으니 받기 도구를 다시 실행하지 않는다.
+- 5번: `ShipmentScheduler`는 `Main.start`에서 HTTP 서버 다음에 시작하고, `Main.stop`에서 이력 DB보다 먼저 끝낸다. `shutdownNow()`를 쓰지 않는다. 60초는 HTTP와 스케줄러가 함께 쓰는 시간이므로 각각 60초씩 기다리지 않게 한다. 이유는 `docs/detailed-design.md`의 "시작과 종료"에 있다.
 - Oracle 드라이버를 추가할 때: H2와 Oracle 모두 `META-INF/services/java.sql.Driver` 파일이 있어 `jar` 작업이 멈춘다(`build.gradle`에서 일부러 막았다). 두 드라이버를 모두 적은 파일 하나로 합친다.
 - 4번: H2의 `VARCHAR2(100)`은 100글자까지 받아 한글 100자(300바이트)도 저장된다. 100바이트 제한은 프로그램의 검증 테스트로 확인한다.
 - 6번: MockFtpServer의 기본 목록 응답은 한글이 있으면 끝이 잘린다. `LocalFtpServer`가 고쳐 두었으니 FTP 테스트에는 이것을 쓴다.

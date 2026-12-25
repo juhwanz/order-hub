@@ -2,7 +2,7 @@
 
 쇼핑몰 주문을 받아 주문 DB, 회계 FTP, 운송 DB로 전달하는 EAI 방식의 주문 연계 프로그램이다. 시스템끼리 직접 연결하지 않고 이 프로그램이 허브 역할을 한다. 프레임워크 없이 순수 Java로 만든다.
 
-> 현재 상태: 프로젝트 뼈대, 로컬 환경, 이력 저장, 접속 정보 받기 도구, 주문 XML 검증과 저장(IF-01의 HTTP 수신 제외)까지 구현. 프로그램은 아직 주문 DB, 운송 DB, FTP에 접속하지 않고, 설정을 읽고 이력 DB를 준비한 뒤 끝난다. 진행 상황은 [docs/plan.md](docs/plan.md)에 있다.
+> 현재 상태: 주문 저장(IF-01 `POST /orders`)까지 구현. 회계 전달(IF-02), 배송 전달(IF-03), 이력 조회 API는 아직 없어 운송 DB와 FTP에는 접속하지 않는다. 진행 상황은 [docs/plan.md](docs/plan.md)에 있다.
 
 ## 하는 일
 
@@ -34,8 +34,16 @@ export JAVA_HOME=$(/usr/libexec/java_home -v 21)
 ./gradlew test                                   # 테스트
 ./gradlew build                                  # JAR 생성
 ./gradlew runLocal                               # 로컬 DB와 테스트용 FTP를 준비하고 실행
-java -jar build/libs/order-hub.jar       # 로컬 설정으로 실행
+java -Xmx512m -XX:+ExitOnOutOfMemoryError -jar build/libs/order-hub.jar   # 로컬 설정으로 실행
 ```
+
+`runLocal`을 실행한 채 다른 터미널에서 가짜 주문을 보낸다. `-d`는 줄바꿈을 없애므로 `--data-binary`를 쓴다.
+
+```bash
+curl --data-binary @data/local/sample-orders.xml http://127.0.0.1:8080/orders
+```
+
+JAR의 두 옵션을 빼지 않는다. 메모리가 부족해진 프로그램이 어중간하게 살아 있지 않고 바로 끝나게 한다. 이유는 [상세 설계](docs/detailed-design.md#메모리)에 있다.
 
 `--profile=provided`는 제공 환경에 연결할 때만 쓴다. 접속 정보를 받아 복호화하는 도구와 설정 방법은 [설정과 실행 환경](docs/configuration.md)에 있다.
 

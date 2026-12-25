@@ -1,0 +1,451 @@
+package eai.adapter.in;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import eai.adapter.out.JdbcOrderStore;
+import eai.config.AppConfig;
+import eai.flow.OrderFlow;
+import eai.flow.OrderStore;
+import eai.flow.StoreException;
+import eai.flow.StoreException.Kind;
+import eai.flow.WrappedStore;
+import eai.history.H2HistoryStore;
+import eai.history.HistoryEntry;
+import eai.history.HistoryEntry.Result;
+import eai.history.HistoryEntry.Step;
+import eai.history.HistoryException;
+import eai.history.Reservation;
+import eai.history.WrappedHistory;
+import eai.local.LocalTables;
+import eai.local.SampleOrders;
+import eai.model.Order;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.Socket;
+import java.net.SocketException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpRequest.BodyPublishers;
+import java.net.http.HttpResponse;
+import java.net.http.HttpResponse.BodyHandlers;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.time.Duration;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** 진짜 HTTP로 보내 docs/api.md의 응답과, 연결이 끊기거나 멈춘 경우를 확인한다. */
+class HttpApiTest {
+
+    private static final Charset MS949 = Charset.forName("MS949");
+    private static final AppConfig.Database DB =
+            new AppConfig.Database("jdbc:h2:mem:http-api;MODE=Oracle", "tester", "test-password");
+    private static final String HONG = "<HEADER><USER_ID>U1</USER_ID><NAME>홍길동</NAME><ADDRESS>서울</ADDRESS></HEADER>";
+    private static final String TWO_ITEMS = HONG + item("U1", "I1") + item("U1", "I2");
+    /** build.gradle이 테스트에서만 짧게 줄인다. */
+    private static final int BODY_SECONDS = Integer.getInteger("sun.net.httpserver.maxReqTime", 30);
+
+    @TempDir
+    Path dir;
+
+    /** 메모리 DB는 연결이 하나도 없으면 사라진다. */
+    private Connection orderDb;
+    private H2HistoryStore history;
+    private HttpApi api;
+    private final HttpClient client = HttpClient.newHttpClient();
+
+    @BeforeEach
+    void open() throws Exception {
+        orderDb = LocalTables.openOrders(DB);
+        history = H2HistoryStore.open(dir.resolve("history"));
+        serve(new OrderFlow(HttpApiTest::openStore, history));
+    }
+
+    @AfterEach
+    void close() throws Exception {
+        client.close();
+        api.close();
+        history.close();
+        orderDb.close();
+    }
+
+    // 응답
+
+    @Test
+    void 샘플을_보내면_201과_주문_번호와_제외_목록을_돌려준다() throws Exception {
+        HttpResponse<String> response = post("/orders", SampleOrders.eucKr());
+        JsonNode body = json(response);
+
+        assertEquals(201, response.statusCode());
+        assertEquals("application/json", response.headers().firstValue("Content-Type").orElse(""));
+        assertFalse(body.get("txId").asText().isEmpty());
+        assertFalse(body.get("alreadySaved").asBoolean());
+        assertEquals(63, body.get("savedCount").asInt());
+        assertEquals(63, body.get("orderIds").size());
+        assertEquals("A001", body.get("orderIds").get(0).asText());
+        assertEquals(7, body.get("excluded").size());
+        JsonNode excluded = body.get("excluded").get(0);
+        assertEquals("USER99", excluded.get("userId").asText());
+        assertEquals("ITEM10", excluded.get("itemId").asText());
+        assertFalse(excluded.get("reason").asText().isEmpty());
+        assertEquals(63, savedOrders().size());
+    }
+
+    @Test
+    void 저장이_끝난_XML을_다시_보내면_409와_기존_번호를_주고_force면_새로_저장한다() throws Exception {
+        String firstTxId = json(post("/orders", TWO_ITEMS)).get("txId").asText();
+
+        for (String path : List.of("/orders", "/orders?force=false")) {
+            HttpResponse<String> again = post(path, TWO_ITEMS);
+            assertError(409, "DUPLICATE_REQUEST", again);
+            assertEquals(firstTxId, json(again).get("previousTxId").asText());
+            assertEquals(List.of("A001", "A002"), orderIds(again));
+            assertEquals(2, savedOrders().size());
+        }
+
+        HttpResponse<String> forced = post("/orders?force=true", TWO_ITEMS);
+        assertEquals(201, forced.statusCode());
+        assertEquals(List.of("A003", "A004"), orderIds(forced));
+    }
+
+    @Test
+    void 커밋_결과를_모르면_RESULT_UNKNOWN이고_다시_보내면_같은_번호로_201이다() throws Exception {
+        serve(new OrderFlow(() -> new WrappedStore(openStore()) {
+            @Override
+            public void insertAll(List<Order> orders) throws StoreException {
+                super.insertAll(orders);
+                throw new StoreException(Kind.COMMIT_UNKNOWN, "만든 오류");
+            }
+        }, history));
+        HttpResponse<String> unknown = post("/orders", TWO_ITEMS);
+        assertError(500, "RESULT_UNKNOWN", unknown);
+        assertTrue(json(unknown).get("message").asText().contains("A001~A002"), unknown.body());
+
+        serve(new OrderFlow(HttpApiTest::openStore, history));
+        HttpResponse<String> again = post("/orders", TWO_ITEMS);
+        assertEquals(201, again.statusCode());
+        assertTrue(json(again).get("alreadySaved").asBoolean());
+        assertEquals(List.of("A001", "A002"), orderIds(again));
+        assertEquals(2, savedOrders().size());
+    }
+
+    @Test
+    void 읽을_수_없는_XML은_400이고_저장하지_않는다() throws Exception {
+        List<byte[]> bodies = List.of(
+                (HONG + "<ITEM><USER_ID>U1").getBytes(MS949),
+                new byte[] {(byte) 0xFF, (byte) 0xFF},
+                TWO_ITEMS.getBytes(StandardCharsets.UTF_8),
+                ("<!DOCTYPE a []>" + TWO_ITEMS).getBytes(MS949),
+                (TWO_ITEMS + "<ORDER></ORDER>").getBytes(MS949),
+                (HONG + "<EXTRA>" + item("U1", "I1") + "</EXTRA>").getBytes(MS949));
+        for (byte[] body : bodies) {
+            assertError(400, "INVALID_XML", post("/orders", body));
+        }
+        assertEquals(0, savedOrders().size());
+    }
+
+    @Test
+    void 저장할_상품이_없으면_400과_제외_목록을_돌려준다() throws Exception {
+        HttpResponse<String> response = post("/orders", HONG + item("U9", "I1"));
+
+        assertError(400, "NO_VALID_ITEM", response);
+        assertEquals("U9", json(response).get("excluded").get(0).get("userId").asText());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Step.class, names = {"RECEIVE", "RESERVE_ID"})
+    void 시작_이력이나_번호_예약을_남기지_못하면_503이고_저장하지_않는다(Step step) throws Exception {
+        serve(new OrderFlow(HttpApiTest::openStore, new WrappedHistory(history) {
+            @Override
+            public void recordAll(List<HistoryEntry> entries) throws HistoryException {
+                if (entries.getFirst().step() == step) {
+                    throw new HistoryException("만든 오류", null);
+                }
+                super.recordAll(entries);
+            }
+        }));
+
+        assertError(503, "HISTORY_UNAVAILABLE", post("/orders", TWO_ITEMS));
+        assertEquals(0, savedOrders().size());
+    }
+
+    @Test
+    void 주문_DB_오류는_500이고_예상하지_못한_예외도_JSON으로_답한다() throws Exception {
+        serve(new OrderFlow(() -> {
+            throw new StoreException(Kind.CONNECTION, "만든 오류");
+        }, history));
+        assertError(500, "ORDER_SAVE_FAILED", post("/orders", TWO_ITEMS));
+
+        serve(new OrderFlow(HttpApiTest::openStore, new WrappedHistory(history) {
+            @Override
+            public Optional<Reservation> findLastReservation(String bodyHash) {
+                throw new IllegalStateException("밖으로 나가면 안 되는 내용");
+            }
+        }));
+        HttpResponse<String> response = post("/orders", TWO_ITEMS);
+        assertError(500, "INTERNAL_ERROR", response);
+        assertFalse(response.body().contains("밖으로"), response.body());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"force=yes", "force=", "force", "force=TRUE", "force=true&force=false"})
+    void force_값이_잘못되면_400이고_처리하지_않는다(String query) throws Exception {
+        assertError(400, "INVALID_PARAMETER", post("/orders?" + query, TWO_ITEMS));
+        assertNothingProcessed();
+    }
+
+    @Test
+    void 본문이_5MB를_넘으면_다_보낸_쪽에_413으로_답하고_딱_5MB면_처리한다() throws Exception {
+        int limit = 5 * 1024 * 1024;
+        assertError(413, "BODY_TOO_LARGE", post("/orders", padded(limit + 1)));
+        // HttpClient는 보내면서 응답도 읽는다. 다 보낸 뒤에야 읽는 쪽도 연결 오류 대신 응답을 받아야 한다.
+        try (Socket socket = connect()) {
+            socket.getOutputStream().write(head("Content-Length: " + limit * 4));
+            socket.getOutputStream().write(padded(limit * 4));
+            String status = new String(socket.getInputStream().readNBytes(12), StandardCharsets.US_ASCII);
+            assertEquals("HTTP/1.1 413", status);
+        }
+        assertNothingProcessed();
+
+        assertEquals(201, post("/orders", padded(limit)).statusCode());
+    }
+
+    @Test
+    void 없는_주소는_404이고_지원하지_않는_메서드는_405이다() throws Exception {
+        for (String path : List.of("/", "/order", "/orders/", "/orders/A001")) {
+            assertError(404, "NOT_FOUND", post(path, TWO_ITEMS));
+        }
+        HttpResponse<String> get = client.send(HttpRequest.newBuilder(uri("/orders")).build(), BodyHandlers.ofString());
+        assertError(405, "METHOD_NOT_ALLOWED", get);
+        assertEquals("POST", get.headers().firstValue("Allow").orElse(""));
+        HttpRequest head = HttpRequest.newBuilder(uri("/orders")).HEAD().build();
+        assertEquals(405, client.send(head, BodyHandlers.ofString()).statusCode());
+        assertNothingProcessed();
+    }
+
+    @Test
+    void 같은_XML을_동시에_보내면_하나만_201이고_나머지는_409이다() throws Exception {
+        List<CompletableFuture<HttpResponse<String>>> futures = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            futures.add(client.sendAsync(orders(TWO_ITEMS.getBytes(MS949)), BodyHandlers.ofString()));
+        }
+        List<Integer> statuses = new ArrayList<>();
+        for (CompletableFuture<HttpResponse<String>> future : futures) {
+            statuses.add(future.get(30, TimeUnit.SECONDS).statusCode());
+        }
+        statuses.sort(null);
+        assertEquals(List.of(201, 409, 409, 409), statuses);
+        assertEquals(2, savedOrders().size());
+    }
+
+    // 끊기거나 멈춘 연결
+
+    /** 잘린 본문도 그대로는 올바른 XML이다. 처리하면 전체를 다시 보냈을 때 첫 상품이 중복된다. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void 본문이_ITEM_바로_뒤에서_끊기면_저장하지_않고_다시_보내면_한_번만_저장한다(boolean chunked) throws Exception {
+        byte[] full = TWO_ITEMS.getBytes(MS949);
+        byte[] cut = (HONG + item("U1", "I1")).getBytes(MS949);
+        try (Socket socket = connect()) {
+            OutputStream out = socket.getOutputStream();
+            if (chunked) {
+                out.write(head("Transfer-Encoding: chunked"));
+                out.write((Integer.toHexString(cut.length) + "\r\n").getBytes(StandardCharsets.US_ASCII));
+                out.write(cut);
+                out.write("\r\n".getBytes(StandardCharsets.US_ASCII));
+            } else {
+                out.write(head("Content-Length: " + full.length));
+                out.write(cut);
+            }
+            socket.shutdownOutput();
+            assertClosedWithoutResponse(socket);
+        }
+        assertNothingProcessed();
+
+        assertEquals(List.of("A001", "A002"), orderIds(post("/orders", full)));
+        assertEquals(2, savedOrders().size());
+    }
+
+    @Test
+    void 본문을_보내다_멈춘_요청은_시간_제한_뒤에_끊는다() throws Exception {
+        try (Socket socket = connect()) {
+            socket.getOutputStream().write(head("Content-Length: 1000"));
+            socket.getOutputStream().write(TWO_ITEMS.getBytes(MS949), 0, 50);
+            socket.setSoTimeout((BODY_SECONDS + 10) * 1000);
+            assertClosedWithoutResponse(socket);
+        }
+        assertNothingProcessed();
+    }
+
+    @Test
+    void 처리가_시간_제한보다_오래_걸려도_끊지_않는다() throws Exception {
+        serve(new OrderFlow(() -> new WrappedStore(openStore()) {
+            @Override
+            public void insertAll(List<Order> orders) throws StoreException {
+                sleep(Duration.ofSeconds(BODY_SECONDS + 3));
+                super.insertAll(orders);
+            }
+        }, history));
+
+        assertEquals(201, post("/orders", TWO_ITEMS).statusCode());
+    }
+
+    @Test
+    void 종료하면_처리_중인_요청이_이력을_남기고_응답할_때까지_기다린다() throws Exception {
+        CountDownLatch saving = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        serve(new OrderFlow(() -> new WrappedStore(openStore()) {
+            @Override
+            public void insertAll(List<Order> orders) throws StoreException {
+                saving.countDown();
+                await(resume);
+                super.insertAll(orders);
+            }
+        }, history));
+        CompletableFuture<HttpResponse<String>> response =
+                client.sendAsync(orders(TWO_ITEMS.getBytes(MS949)), BodyHandlers.ofString());
+        await(saving);
+
+        CompletableFuture<Void> closing = CompletableFuture.runAsync(api::close);
+        sleep(Duration.ofMillis(500));
+        assertFalse(closing.isDone());
+        resume.countDown();
+
+        assertEquals(201, response.get(30, TimeUnit.SECONDS).statusCode());
+        closing.get(30, TimeUnit.SECONDS);
+        assertEquals(3, history.findByResult(Result.SUCCESS, LocalDate.now(ZoneId.of("Asia/Seoul"))).stream()
+                .filter(entry -> entry.step() == Step.SAVE_ORDER).count());
+    }
+
+    // 도우미
+
+    private void serve(OrderFlow orders) throws IOException {
+        if (api != null) {
+            api.close();
+        }
+        api = HttpApi.start(0, 4, orders);
+    }
+
+    private static OrderStore openStore() throws StoreException {
+        return JdbcOrderStore.open(DB, "MY-KEY");
+    }
+
+    private URI uri(String path) {
+        return URI.create("http://127.0.0.1:" + api.port() + path);
+    }
+
+    private HttpRequest orders(byte[] body) {
+        return HttpRequest.newBuilder(uri("/orders")).POST(BodyPublishers.ofByteArray(body)).build();
+    }
+
+    private HttpResponse<String> post(String path, String xml) throws Exception {
+        return post(path, xml.getBytes(MS949));
+    }
+
+    private HttpResponse<String> post(String path, byte[] body) throws Exception {
+        return client.send(HttpRequest.newBuilder(uri(path)).POST(BodyPublishers.ofByteArray(body)).build(),
+                BodyHandlers.ofString());
+    }
+
+    private Socket connect() throws IOException {
+        Socket socket = new Socket(InetAddress.getLoopbackAddress(), api.port());
+        socket.setSoTimeout(10_000);
+        return socket;
+    }
+
+    private static byte[] head(String bodyHeader) {
+        return ("POST /orders HTTP/1.1\r\nHost: localhost\r\n" + bodyHeader + "\r\n\r\n")
+                .getBytes(StandardCharsets.US_ASCII);
+    }
+
+    private static void assertClosedWithoutResponse(Socket socket) throws IOException {
+        try {
+            assertEquals(-1, socket.getInputStream().read());
+        } catch (SocketException reset) {
+            // 서버가 읽지 않은 데이터를 남기고 닫으면 끝 대신 연결 재설정으로 보인다.
+        }
+    }
+
+    private static void assertError(int status, String code, HttpResponse<String> response) throws IOException {
+        assertEquals(status, response.statusCode(), response.body());
+        JsonNode body = json(response);
+        assertEquals(code, body.get("code").asText());
+        assertFalse(body.get("txId").asText().isEmpty());
+        assertFalse(body.get("message").asText().isEmpty());
+    }
+
+    private void assertNothingProcessed() throws Exception {
+        assertEquals(0, savedOrders().size());
+        for (Result result : Result.values()) {
+            assertEquals(List.of(), history.findByResult(result, LocalDate.now(ZoneId.of("Asia/Seoul"))));
+        }
+    }
+
+    private static JsonNode json(HttpResponse<String> response) throws IOException {
+        return new ObjectMapper().readTree(response.body());
+    }
+
+    private static List<String> orderIds(HttpResponse<String> response) throws IOException {
+        List<String> orderIds = new ArrayList<>();
+        json(response).get("orderIds").forEach(id -> orderIds.add(id.asText()));
+        return orderIds;
+    }
+
+    private static List<Order> savedOrders() throws StoreException {
+        try (OrderStore store = openStore()) {
+            return store.findByIdRange("A001", "Z999");
+        }
+    }
+
+    /** 뒤를 공백으로 채워 크기를 맞춘 올바른 XML. */
+    private static byte[] padded(int size) {
+        byte[] xml = TWO_ITEMS.getBytes(MS949);
+        byte[] body = Arrays.copyOf(xml, size);
+        Arrays.fill(body, xml.length, size, (byte) ' ');
+        return body;
+    }
+
+    private static String item(String userId, String itemId) {
+        return "<ITEM><USER_ID>" + userId + "</USER_ID><ITEM_ID>" + itemId
+                + "</ITEM_ID><ITEM_NAME>티셔츠</ITEM_NAME><PRICE>20000</PRICE></ITEM>";
+    }
+
+    private static void sleep(Duration duration) {
+        try {
+            Thread.sleep(duration);
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(30, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}

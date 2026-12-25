@@ -1,6 +1,6 @@
 # API 명세
 
-응답은 모두 JSON(UTF-8)이다. 배송 전달(IF-03)은 API가 없고 스케줄러로만 실행한다.
+응답은 모두 JSON(UTF-8)이다. 단, `Host`가 없거나 `Content-Length`가 잘못된 것처럼 HTTP 형식부터 틀린 요청은 Java의 `HttpServer`가 직접 400이나 501과 짧은 HTML로 답한다. 이 요청은 처리하지 않는다. 배송 전달(IF-03)은 API가 없고 스케줄러로만 실행한다.
 
 ## `POST /orders`
 
@@ -36,6 +36,10 @@
 | 500 | `RESULT_UNKNOWN` | 이번이나 이전 시도에서 저장됐는지 알 수 없음. 메시지에 예약한 번호 범위를 넣는다. 같은 XML을 다시 보낸다 |
 | 500 | `HISTORY_MISMATCH` | 이력과 `ORDER_TB`가 맞지 않아 저장하지 않음. 사람이 확인한다 |
 | 503 | `HISTORY_UNAVAILABLE` | 이전 요청을 확인하거나 시작 이력 또는 번호 예약을 남길 수 없어 처리하지 않음. 같은 XML을 다시 보낸다 |
+
+오류 응답에도 `excluded`, `previousTxId`, `orderIds`는 표에 적힌 경우에만 있다. `excluded`의 `userId`와 `itemId`는 알 수 없으면 `null`이다. `force`를 두 번 적으면 `INVALID_PARAMETER`다.
+
+**응답 없이 연결이 끊기는 경우**가 있다. 본문을 끝까지 받지 못했거나, 30초 안에 다 보내지 않았거나, 프로그램이 끝나는 중이거나, 앞선 요청이 밀려 30초 넘게 기다린 경우다. 이 요청은 처리하지 않지만 보낸 쪽은 처리된 뒤에 끊긴 것과 구분할 수 없으므로, 똑같이 같은 XML을 다시 보낸다.
 
 ## `POST /accounting-files`
 
