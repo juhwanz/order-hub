@@ -195,6 +195,7 @@ public final class HttpApi {
         int status = switch (result.code()) {
             case SENT -> 201;
             case NO_ORDER -> 200;
+            case ACCOUNTING_IN_PROGRESS -> 409;
             case ORDER_READ_FAILED, INTERNAL_ERROR -> 500;
             case FTP_UPLOAD_FAILED, FTP_RESULT_UNKNOWN -> 502;
         };

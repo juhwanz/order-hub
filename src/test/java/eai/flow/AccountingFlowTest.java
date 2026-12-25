@@ -31,6 +31,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
@@ -221,7 +222,7 @@ class AccountingFlowTest {
         assertEquals(1, attempts.get());
         assertTrue(today(Result.FAIL).getLast().message().contains("종료"));
 
-        // 잠금을 기다리던 요청도 새로 올리기 시작하지 않는다.
+        // 종료 요청 뒤에 처리를 시작한 요청도 올리지 않는다.
         assertEquals(Code.FTP_UPLOAD_FAILED, flow[0].send().code());
         assertEquals(1, attempts.get());
     }
@@ -236,32 +237,30 @@ class AccountingFlowTest {
         assertEquals(List.of("CREATE_FILE/SUCCESS", "UPLOAD_FTP/SUCCESS"), requestSteps());
     }
 
+    /** 기다리게 하면 FTP가 멈춘 동안 회계 요청이 HTTP 스레드를 모두 차지해 주문을 받지 못한다. */
     @Test
-    void 동시에_요청해도_한_번에_하나씩_다른_이름으로_올린다() throws Exception {
+    void 처리_중에_온_요청은_기다리지_않고_거절하고_끝난_뒤에는_다시_받는다() throws Exception {
         saveOrders(KEY, "A001");
-        AtomicInteger running = new AtomicInteger();
-        AtomicInteger overlapped = new AtomicInteger();
+        CountDownLatch uploading = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        AtomicInteger uploads = new AtomicInteger();
         AccountingFlow flow = flow((fileName, content) -> {
-            if (running.incrementAndGet() > 1) {
-                overlapped.incrementAndGet();
-            }
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException e) {
-                throw new IllegalStateException(e);
-            }
-            running.decrementAndGet();
+            uploads.incrementAndGet();
+            uploading.countDown();
+            await(resume);
         });
+        CompletableFuture<AccountingResult> first = CompletableFuture.supplyAsync(flow::send);
+        await(uploading);
 
-        List<CompletableFuture<AccountingResult>> futures =
-                Stream.generate(() -> CompletableFuture.supplyAsync(flow::send)).limit(3).toList();
-        HashSet<String> names = new HashSet<>();
-        for (CompletableFuture<AccountingResult> future : futures) {
-            names.add(future.get(30, TimeUnit.SECONDS).fileName());
-        }
+        AccountingResult second = CompletableFuture.supplyAsync(flow::send).get(10, TimeUnit.SECONDS);
 
-        assertEquals(0, overlapped.get());
-        assertEquals(3, names.size());
+        assertEquals(Code.ACCOUNTING_IN_PROGRESS, second.code());
+        assertEquals(1, uploads.get());
+        resume.countDown();
+        assertEquals(Code.SENT, first.get(30, TimeUnit.SECONDS).code());
+        // 거절한 요청은 이력을 남기지 않는다.
+        assertEquals(List.of("CREATE_FILE/SUCCESS", "UPLOAD_FTP/SUCCESS"), requestSteps());
+        assertEquals(Code.SENT, flow.send().code());
     }
 
     @Test
@@ -282,6 +281,14 @@ class AccountingFlowTest {
     }
 
     // 도우미
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(30, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
 
     private AccountingFlow flow(AccountingFileSender sender) {
         return new AccountingFlow(AccountingFlowTest::openOrders, sender, history, "홍길동", 3);

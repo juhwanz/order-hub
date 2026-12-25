@@ -322,6 +322,38 @@ class HttpApiTest {
         assertFalse(unexpected.body().contains("밖으로"), unexpected.body());
     }
 
+    /** 스레드는 4개다. 회계 요청이 몇 개 겹쳐도 하나만 차지해야 주문을 받을 수 있다. */
+    @Test
+    void FTP가_멈춘_동안_회계_요청이_겹쳐도_주문은_바로_받는다() throws Exception {
+        post("/orders", TWO_ITEMS);
+        CountDownLatch uploading = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        serveAccounting(HttpApiTest::openStore, (fileName, content) -> {
+            uploading.countDown();
+            await(resume);
+        });
+        HttpRequest accounting =
+                HttpRequest.newBuilder(uri("/accounting-files")).POST(BodyPublishers.noBody()).build();
+        CompletableFuture<HttpResponse<String>> first = client.sendAsync(accounting, BodyHandlers.ofString());
+        try {
+            await(uploading);
+            List<CompletableFuture<HttpResponse<String>>> others = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                others.add(client.sendAsync(accounting, BodyHandlers.ofString()));
+            }
+            for (CompletableFuture<HttpResponse<String>> other : others) {
+                assertError(409, "ACCOUNTING_IN_PROGRESS", other.get(10, TimeUnit.SECONDS));
+            }
+            HttpResponse<String> order = client.sendAsync(
+                    orders((HONG + item("U1", "I3")).getBytes(MS949)), BodyHandlers.ofString()).get(10, TimeUnit.SECONDS);
+            assertEquals(201, order.statusCode(), order.body());
+            assertFalse(first.isDone());
+        } finally {
+            resume.countDown();
+        }
+        assertEquals(201, first.get(30, TimeUnit.SECONDS).statusCode());
+    }
+
     @Test
     void 회계_파일_주소도_POST만_받는다() throws Exception {
         HttpResponse<String> get =

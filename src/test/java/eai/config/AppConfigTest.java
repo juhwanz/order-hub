@@ -110,6 +110,16 @@ class AppConfigTest {
         assertFalse(message.contains("secret"), message);
     }
 
+    /** 스레드가 하나면 FTP가 멈춘 동안 회계 요청 하나 때문에 주문을 받지 못한다. */
+    @Test
+    void HTTP_스레드는_2개_이상이어야_한다() throws Exception {
+        writeLocal(VALID + "server.threads=1\n");
+        assertTrue(loadError(NO_ARGS).contains("server.threads"));
+
+        writeLocal(VALID + "server.threads=2\n");
+        assertEquals(2, AppConfig.load(NO_ARGS, dir).server().threads());
+    }
+
     @Test
     void 로컬_프로필은_외부_주소를_거부한다() throws Exception {
         assertLocalRejects("jdbc:h2:mem:order", "jdbc:oracle:thin:@db.example.com:1521:X", "order.db.url");

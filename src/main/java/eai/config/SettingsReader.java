@@ -34,15 +34,19 @@ final class SettingsReader {
     }
 
     int positiveInt(String key, int defaultValue) {
-        return intInRange(key, optional(key, String.valueOf(defaultValue)), Integer.MAX_VALUE);
+        return intAtLeast(1, key, defaultValue);
+    }
+
+    int intAtLeast(int min, String key, int defaultValue) {
+        return intInRange(key, optional(key, String.valueOf(defaultValue)), min, Integer.MAX_VALUE);
     }
 
     int port(String key, int defaultValue) {
-        return intInRange(key, optional(key, String.valueOf(defaultValue)), MAX_PORT);
+        return intInRange(key, optional(key, String.valueOf(defaultValue)), 1, MAX_PORT);
     }
 
     int requiredPort(String key) {
-        return intInRange(key, value(key), MAX_PORT);
+        return intInRange(key, value(key), 1, MAX_PORT);
     }
 
     Duration seconds(String key, int defaultValue) {
@@ -59,10 +63,10 @@ final class SettingsReader {
         return properties.getProperty(key, "").strip();
     }
 
-    private int intInRange(String key, String value, int max) {
+    private int intInRange(String key, String value, int min, int max) {
         try {
             int number = Integer.parseInt(value);
-            if (number >= 1 && number <= max) {
+            if (number >= min && number <= max) {
                 return number;
             }
         } catch (NumberFormatException e) {

@@ -7,7 +7,8 @@ package eai.flow;
 public record AccountingResult(Code code, String txId, String fileName, int orderCount, String message) {
 
     public enum Code {
-        SENT, NO_ORDER, ORDER_READ_FAILED, FTP_UPLOAD_FAILED, FTP_RESULT_UNKNOWN, INTERNAL_ERROR
+        SENT, NO_ORDER, ACCOUNTING_IN_PROGRESS, ORDER_READ_FAILED,
+        FTP_UPLOAD_FAILED, FTP_RESULT_UNKNOWN, INTERNAL_ERROR
     }
 
     static AccountingResult sent(String txId, String fileName, int orderCount) {

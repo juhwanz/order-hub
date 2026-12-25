@@ -18,6 +18,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -37,6 +38,7 @@ public final class AccountingFlow {
     private final HistoryStore history;
     private final String applicantName;
     private final int maxAttempts;
+    private final AtomicBoolean running = new AtomicBoolean();
     /** 종료를 요청하는 스레드와 파일을 올리는 스레드가 다르다. */
     private volatile boolean stopRequested;
 
@@ -55,10 +57,26 @@ public final class AccountingFlow {
         stopRequested = true;
     }
 
-    /** 한 번에 하나씩 처리한다. 파일명이 시각으로 정해져 동시에 만들면 겹칠 수 있다. */
-    public synchronized AccountingResult send() {
-        long startedAt = System.nanoTime();
+    /**
+     * 한 번에 하나씩 처리한다. 파일명이 시각으로 정해져 동시에 만들면 겹칠 수 있다.
+     * 처리 중에 온 요청은 바로 거절한다. 기다리게 하면 FTP가 멈춘 동안 HTTP 스레드를 모두 차지해 주문을 받지 못한다.
+     */
+    public AccountingResult send() {
         String txId = UUID.randomUUID().toString();
+        if (!running.compareAndSet(false, true)) {
+            LOG.info(txId + " IF-02 " + Code.ACCOUNTING_IN_PROGRESS);
+            return AccountingResult.failed(Code.ACCOUNTING_IN_PROGRESS, txId,
+                    "다른 회계 파일을 처리하고 있습니다. 끝난 뒤 다시 요청하세요.");
+        }
+        try {
+            return processAndLog(txId);
+        } finally {
+            running.set(false);
+        }
+    }
+
+    private AccountingResult processAndLog(String txId) {
+        long startedAt = System.nanoTime();
         AccountingResult result = process(txId);
         LOG.info("%s IF-02 %s 주문 %d건, %dms".formatted(
                 txId, result.code(), result.orderCount(), (System.nanoTime() - startedAt) / 1_000_000));
