@@ -19,6 +19,7 @@ import java.time.Duration;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 진짜 FTP 연결로 docs/interfaces.md의 IF-02 결과 판단 표를 확인한다. 오류는 서버의 명령 처리에 끼워 넣는다. */
 class FtpAccountingFileSenderTest {
@@ -116,15 +118,73 @@ class FtpAccountingFileSenderTest {
     @Test
     void 성공_응답을_받아도_크기가_다르면_실패다() throws Exception {
         sender().send(FILE, new byte[] {1});
-        server.intercept("STOR", real -> (command, session) -> {
-            // 데이터는 받지 않고 받았다고만 답한다. 목록에는 1바이트짜리 파일이 있다.
-            session.sendReply(150, "ok");
-            session.openDataConnection();
-            session.closeDataConnection();
-            session.sendReply(TRANSFER_DONE, "ok");
-        });
+        // 목록에는 1바이트짜리 파일이 있다.
+        server.intercept("STOR", real -> receiveWithoutSaving(TRANSFER_DONE));
 
         assertFailure(Kind.NOT_COMPLETED, sender());
+    }
+
+    @Test
+    void 다_받은_뒤에_저장하지_못했다고_답하면_다시_올려도_된다() throws Exception {
+        server.intercept("STOR", real -> receiveWithoutSaving(451));
+
+        assertFailure(Kind.NOT_COMPLETED, sender());
+    }
+
+    /** 목록의 이름이 다르게 보이거나, 받는 쪽이 바로 가져갔을 수 있다. */
+    @Test
+    void 성공_응답을_받았는데_목록에_없으면_알_수_없음이다() throws Exception {
+        server.intercept("STOR", real -> receiveWithoutSaving(TRANSFER_DONE));
+
+        assertFailure(Kind.UNKNOWN, sender());
+    }
+
+    /** 서버가 아직 쓰는 중일 수 있다. 다시 올리면 온전한 파일이 두 개가 된다. */
+    @Test
+    void 다_보냈는데_응답이_없고_목록의_크기가_작으면_알_수_없음이다() throws Exception {
+        sender().send(FILE, new byte[] {1});
+        server.intercept("STOR", real -> {
+            CommandHandler receive = receiveWithoutSaving(TRANSFER_DONE);
+            return closeInsteadOfFinalReply(receive);
+        });
+
+        assertFailure(Kind.UNKNOWN, sender());
+    }
+
+    /** 한 계정에 연결을 하나만 허용하는 서버에서는 앞 연결이 열려 있으면 확인할 수 없다. */
+    @Test
+    void 새로_연결해_확인하기_전에_앞_연결을_닫는다() throws Exception {
+        CountDownLatch checked = new CountDownLatch(1);
+        server.intercept("STOR", real -> (command, session) ->
+                real.handleCommand(command, onFinalReply(session, () -> checked.await(30, TimeUnit.SECONDS))));
+        AtomicInteger logins = new AtomicInteger();
+        AtomicBoolean firstClosed = new AtomicBoolean();
+        server.intercept("USER", real -> (command, session) -> {
+            if (logins.incrementAndGet() == 2) {
+                firstClosed.set(server.isClosedByClient(0));
+            }
+            real.handleCommand(command, session);
+        });
+
+        try {
+            sender().send(FILE, CONTENT);
+        } finally {
+            checked.countDown();
+        }
+
+        assertTrue(firstClosed.get());
+    }
+
+    /** 목록 형식은 SYST의 답으로 정한다. 올린 뒤에야 모르는 형식인 것을 알면 지울 수 없는 파일만 쌓인다. */
+    @Test
+    void 목록_형식을_알_수_없는_서버에는_올리지_않는다() throws Exception {
+        server.intercept("SYST", real -> (command, session) -> session.sendReply(502, "refused"));
+        assertFailure(Kind.NOT_COMPLETED, sender());
+
+        server.intercept("SYST", real -> (command, session) -> session.sendReply(215, "SOMETHING ELSE"));
+        assertFailure(Kind.NOT_COMPLETED, sender());
+
+        assertEquals(Set.of(), server.files().keySet());
     }
 
     // 목록을 확인할 수 없음
@@ -195,6 +255,17 @@ class FtpAccountingFileSenderTest {
     private static CommandHandler closeInsteadOfFinalReply(CommandHandler real) {
         return (command, session) -> real.handleCommand(command, onFinalReply(session, () -> {
         }));
+    }
+
+    /** 데이터를 끝까지 받지만 파일은 만들지 않는다. */
+    private static CommandHandler receiveWithoutSaving(int reply) {
+        return (command, session) -> {
+            session.sendReply(150, "ok");
+            session.openDataConnection();
+            session.readData();
+            session.closeDataConnection();
+            session.sendReply(reply, "done");
+        };
     }
 
     /** 파일은 진짜로 저장하고, 끝났다는 응답 대신 action을 한 뒤 연결을 끊는다. */

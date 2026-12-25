@@ -21,6 +21,7 @@ import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
@@ -28,6 +29,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.UnaryOperator;
 
 /** 회계 FTP를 대신하는 서버. 올린 파일은 메모리에만 있고 끝나면 사라진다. */
@@ -37,10 +39,10 @@ public final class LocalFtpServer implements AutoCloseable {
             CommandNames.RETR, CommandNames.DELE, CommandNames.RNFR, CommandNames.RNTO,
             CommandNames.APPE, CommandNames.STOU, CommandNames.MKD, CommandNames.RMD);
 
-    private final FakeFtpServer server;
+    private final LoopbackFtpServer server;
     private final String directory;
 
-    private LocalFtpServer(FakeFtpServer server, String directory) {
+    private LocalFtpServer(LoopbackFtpServer server, String directory) {
         this.server = server;
         this.directory = directory;
     }
@@ -52,7 +54,7 @@ public final class LocalFtpServer implements AutoCloseable {
 
         // MockFtpServer는 포트가 겹쳐도 예외를 던지지 않는다. 포트를 먼저 열어 실패를 바로 알린다.
         ServerSocket socket = openLoopbackSocket(settings.port());
-        FakeFtpServer server = new LoopbackFtpServer(socket);
+        LoopbackFtpServer server = new LoopbackFtpServer(socket);
         server.setServerControlPort(settings.port());
         server.setFileSystem(files);
         server.addUserAccount(new UserAccount(settings.user(), settings.password(), "/"));
@@ -85,6 +87,17 @@ public final class LocalFtpServer implements AutoCloseable {
         server.setCommandHandler(command, change.apply(server.getCommandHandler(command)));
     }
 
+    /** index번째(0부터) 연결을 클라이언트가 닫았는지. 그 연결의 명령을 처리하는 중에만 쓴다. */
+    public boolean isClosedByClient(int index) throws IOException {
+        Socket socket = server.connections.get(index);
+        socket.setSoTimeout(500);
+        try {
+            return socket.getInputStream().read() == -1;
+        } catch (SocketTimeoutException stillOpen) {
+            return false;
+        }
+    }
+
     @Override
     public void close() {
         server.stop();
@@ -95,6 +108,7 @@ public final class LocalFtpServer implements AutoCloseable {
     }
 
     private static final class LoopbackFtpServer extends FakeFtpServer {
+        private final List<Socket> connections = new CopyOnWriteArrayList<>();
         private Map<String, CommandHandler> handlers;
 
         LoopbackFtpServer(ServerSocket socket) {
@@ -113,6 +127,7 @@ public final class LocalFtpServer implements AutoCloseable {
 
         @Override
         protected Session createSession(Socket socket) {
+            connections.add(socket);
             return new LoopbackSession(socket, handlers);
         }
     }

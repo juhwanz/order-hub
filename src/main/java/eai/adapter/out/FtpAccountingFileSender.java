@@ -8,6 +8,8 @@ import org.apache.commons.net.ftp.FTP;
 import org.apache.commons.net.ftp.FTPClient;
 import org.apache.commons.net.ftp.FTPFile;
 import org.apache.commons.net.ftp.FTPReply;
+import org.apache.commons.net.ftp.parser.DefaultFTPFileEntryParserFactory;
+import org.apache.commons.net.ftp.parser.ParserInitializationException;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -20,6 +22,11 @@ public final class FtpAccountingFileSender implements AccountingFileSender {
 
     private static final Logger LOG = Logger.getLogger(FtpAccountingFileSender.class.getName());
 
+    /** 파일을 보낸 뒤 서버가 한 답. */
+    private enum Reply {
+        DONE, REFUSED, NONE
+    }
+
     private final AppConfig.Ftp ftp;
     private final AppConfig.Timeouts timeouts;
 
@@ -30,24 +37,42 @@ public final class FtpAccountingFileSender implements AccountingFileSender {
 
     @Override
     public void send(String fileName, byte[] content) throws FileSendException {
+        ByteArrayInputStream data = new ByteArrayInputStream(content);
+        Reply reply = Reply.NONE;
         OptionalLong size;
         FTPClient client = new FTPClient();
         try {
             openDirectory(client);
-            size = storeAndFindSize(client, fileName, content);
+            // 전송을 시작한 뒤에는 오류가 나도 올라갔을 수 있다. 반드시 목록으로 확인한다.
+            try {
+                reply = client.storeFile(fileName, data) ? Reply.DONE : Reply.REFUSED;
+                size = findSize(client, fileName);
+            } catch (IOException e) {
+                LOG.warning("회계 FTP 연결에 문제가 생겨 새로 연결해 확인합니다. " + describe(client, e));
+                // 늦게 온 응답을 다음 명령의 답으로 읽을 수 있어 쓰던 연결은 버린다.
+                // 계정마다 연결을 하나만 허용하는 서버도 있어 먼저 닫는다.
+                disconnect(client);
+                size = findSizeOverNewConnection(fileName);
+            }
         } catch (IOException e) {
             throw new FileSendException(Kind.NOT_COMPLETED, "회계 FTP에 접속할 수 없습니다. " + describe(client, e));
         } finally {
             disconnect(client);
         }
 
-        if (size.isEmpty()) {
-            throw new FileSendException(Kind.NOT_COMPLETED, "올린 파일이 목록에 없습니다.");
+        if (size.isPresent() && size.getAsLong() == content.length) {
+            return;
         }
-        if (size.getAsLong() != content.length) {
-            throw new FileSendException(Kind.NOT_COMPLETED, "올린 파일의 크기가 다릅니다. 보낸 크기: "
-                    + content.length + ", 목록의 크기: " + size.getAsLong());
-        }
+        boolean surelyNotCompleted = switch (reply) {
+            // 다 썼다는 파일이 목록에 없으면 이름이 다르게 보이거나 받는 쪽이 이미 가져갔을 수 있다.
+            case DONE -> size.isPresent();
+            case REFUSED -> true;
+            // 끝까지 보냈다면 서버가 아직 쓰는 중일 수 있다. 덜 보냈다면 온전한 파일이 될 수 없다.
+            case NONE -> data.available() > 0;
+        };
+        throw new FileSendException(surelyNotCompleted ? Kind.NOT_COMPLETED : Kind.UNKNOWN, size.isPresent()
+                ? "올린 파일의 크기가 다릅니다. 보낸 크기: " + content.length + ", 목록의 크기: " + size.getAsLong()
+                : "올린 파일이 목록에 없습니다.");
     }
 
     /** 여기서 실패하면 아직 아무것도 보내지 않았다. */
@@ -66,32 +91,27 @@ public final class FtpAccountingFileSender implements AccountingFileSender {
         if (!ready) {
             throw new IOException("FTP 서버가 거부했습니다.");
         }
+        // 목록 형식을 모르면 올린 뒤에 확인할 수 없다. 지울 수 없는 파일을 올리기 전에 알아낸다.
+        try {
+            new DefaultFTPFileEntryParserFactory().createFileEntryParser(client.getSystemType());
+        } catch (ParserInitializationException e) {
+            throw new IOException("목록 형식을 알 수 없습니다.", e);
+        }
     }
 
-    /** 전송을 시작한 뒤에는 오류가 나도 올라갔을 수 있다. IOException을 던지지 않고 반드시 목록으로 확인한다. */
-    private OptionalLong storeAndFindSize(FTPClient client, String fileName, byte[] content)
-            throws FileSendException {
+    private OptionalLong findSizeOverNewConnection(String fileName) throws FileSendException {
+        FTPClient client = new FTPClient();
         try {
-            // 거부당했으면 false지만, 그때도 목록이 결과를 알려 준다.
-            client.storeFile(fileName, new ByteArrayInputStream(content));
+            openDirectory(client);
             return findSize(client, fileName);
         } catch (IOException e) {
-            LOG.warning("회계 FTP 연결에 문제가 생겨 새로 연결해 확인합니다. " + describe(client, e));
-        }
-
-        // 쓰던 연결은 끊겼거나, 늦게 온 응답을 다음 명령의 답으로 읽을 수 있다.
-        FTPClient another = new FTPClient();
-        try {
-            openDirectory(another);
-            return findSize(another, fileName);
-        } catch (IOException e) {
-            throw new FileSendException(Kind.UNKNOWN, "올라갔는지 목록에서 확인할 수 없습니다. " + describe(another, e));
+            throw new FileSendException(Kind.UNKNOWN, "올라갔는지 목록에서 확인할 수 없습니다. " + describe(client, e));
         } finally {
-            disconnect(another);
+            disconnect(client);
         }
     }
 
-    /** 파일이 없는 것이 확실할 때만 빈 값. FTPClient는 아래 두 경우를 예외 없이 넘겨, 그대로 믿으면 다시 올리게 된다. */
+    /** 목록을 온전히 읽었는데 파일이 없을 때만 빈 값. FTPClient는 아래 두 경우를 예외 없이 넘겨, 그대로 믿으면 다시 올리게 된다. */
     private static OptionalLong findSize(FTPClient client, String fileName) throws IOException {
         // 읽지 못한 줄은 null로 온다. 기본 필터는 이 줄을 알리지 않고 뺀다.
         FTPFile[] found = client.listFiles(null, file -> file == null || file.getName().equals(fileName));
