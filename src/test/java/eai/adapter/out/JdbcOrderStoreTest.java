@@ -40,7 +40,7 @@ class JdbcOrderStoreTest {
     @BeforeEach
     void open() throws Exception {
         kept = LocalTables.openOrders(DB);
-        mine = JdbcOrderStore.open(DB, "MY-KEY");
+        mine = JdbcOrderStore.open(DB, LocalTables.TIMEOUTS, "MY-KEY");
     }
 
     @AfterEach
@@ -63,7 +63,7 @@ class JdbcOrderStoreTest {
 
     @Test
     void 다른_지원자의_주문은_보이지_않고_번호도_겹치지_않는다() throws Exception {
-        try (JdbcOrderStore other = JdbcOrderStore.open(DB, "OTHER-KEY")) {
+        try (JdbcOrderStore other = JdbcOrderStore.open(DB, LocalTables.TIMEOUTS, "OTHER-KEY")) {
             other.insertAll(List.of(new Order("A001", SHIRT), new Order("Z999", SHIRT)));
         }
 
@@ -71,6 +71,30 @@ class JdbcOrderStoreTest {
         assertEquals(List.of(), mine.findByIdRange("A001", "Z999"));
         mine.insertAll(List.of(new Order("A001", SHIRT)));
         assertEquals(Optional.of("A001"), mine.findLastOrderId());
+    }
+
+    @Test
+    void 아직_전달하지_않은_내_주문만_번호_순서로_조회한다() throws Exception {
+        try (JdbcOrderStore other = JdbcOrderStore.open(DB, LocalTables.TIMEOUTS, "OTHER-KEY")) {
+            other.insertAll(List.of(new Order("A001", SHIRT)));
+            mine.insertAll(List.of(new Order("A003", SHIRT), new Order("A002", SHIRT), new Order("A001", SHIRT)));
+
+            assertTrue(mine.markShipped("A002"));
+
+            assertEquals(List.of(new Order("A001", SHIRT), new Order("A003", SHIRT)), mine.findReceived());
+            assertTrue(mine.markShipped("A001"));
+            assertEquals(1, other.findReceived().size());
+        }
+    }
+
+    @Test
+    void 이미_전달한_주문이나_없는_주문의_상태는_바꾸지_않는다() throws Exception {
+        mine.insertAll(List.of(new Order("A001", SHIRT)));
+        assertTrue(mine.markShipped("A001"));
+
+        assertFalse(mine.markShipped("A001"));
+        assertFalse(mine.markShipped("A002"));
+        assertEquals(1, count("STATUS = 'SHIPPED'"));
     }
 
     @Test
@@ -103,7 +127,7 @@ class JdbcOrderStoreTest {
     void 접속하지_못하면_CONNECTION이고_주소를_남기지_않는다() {
         AppConfig.Database closedPort = new AppConfig.Database("jdbc:h2:tcp://127.0.0.1:1/none", "tester", "x");
 
-        StoreException error = assertThrows(StoreException.class, () -> JdbcOrderStore.open(closedPort, "MY-KEY"));
+        StoreException error = assertThrows(StoreException.class, () -> JdbcOrderStore.open(closedPort, LocalTables.TIMEOUTS, "MY-KEY"));
 
         assertEquals(Kind.CONNECTION, error.kind());
         assertFalse(error.getMessage().contains("127.0.0.1"), error.getMessage());

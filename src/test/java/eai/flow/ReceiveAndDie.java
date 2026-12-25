@@ -8,6 +8,7 @@ import eai.history.HistoryEntry.Step;
 import eai.history.HistoryException;
 import eai.history.HistoryStore;
 import eai.history.Reservation;
+import eai.local.LocalTables;
 import eai.local.SampleOrders;
 import eai.model.Order;
 
@@ -33,7 +34,7 @@ final class ReceiveAndDie {
         H2HistoryStore history = H2HistoryStore.open(Path.of(args[1]));
         AppConfig.Database orderDb = new AppConfig.Database(args[2], "tester", "test-password");
 
-        new OrderFlow(() -> new DyingStore(JdbcOrderStore.open(orderDb, "MY-KEY"), point), new DyingHistory(history, point))
+        new OrderFlow(() -> new DyingStore(JdbcOrderStore.open(orderDb, LocalTables.TIMEOUTS, "MY-KEY"), point), new DyingHistory(history, point))
                 .receive(SampleOrders.eucKr(), false);
         die();
     }
@@ -64,6 +65,16 @@ final class ReceiveAndDie {
             if (point == Point.COMMITTED) {
                 die();
             }
+        }
+
+        @Override
+        public List<Order> findReceived() throws StoreException {
+            return store.findReceived();
+        }
+
+        @Override
+        public boolean markShipped(String orderId) throws StoreException {
+            return store.markShipped(orderId);
         }
 
         @Override

@@ -12,6 +12,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,13 +26,12 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /** HTTP 요청을 받아 흐름에 넘기고 결과를 JSON으로 답한다. 주소와 상태 코드의 정본은 docs/api.md다. */
-public final class HttpApi implements AutoCloseable {
+public final class HttpApi {
 
     private static final Logger LOG = Logger.getLogger(HttpApi.class.getName());
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private static final int MAX_BODY_BYTES = 5 * 1024 * 1024;
-    private static final int SHUTDOWN_SECONDS = 60;
 
     // HttpServer에는 시간 제한을 넣는 메서드가 없고, 처음 쓸 때 이 시스템 속성을 한 번만 읽는다.
     private static final String BODY_TIME_LIMIT = "sun.net.httpserver.maxReqTime";
@@ -74,15 +74,14 @@ public final class HttpApi implements AutoCloseable {
     }
 
     /**
-     * 받은 요청이 끝나고 응답까지 보낼 때까지 기다린 뒤 닫는다. 그 사이에 새로 온 요청은 HttpServer가 연결을 끊는다.
+     * 받은 요청이 응답까지 마치기를 limit까지 기다린 뒤 닫는다. 그 사이에 새로 온 요청은 HttpServer가 연결을 끊는다.
      * 이력을 쓰는 스레드를 중단시키면 H2가 파일을 닫아 버리므로 shutdownNow()를 쓰지 않는다.
      */
-    @Override
-    public void close() {
+    public void close(Duration limit) {
         threads.shutdown();
         try {
-            if (!threads.awaitTermination(SHUTDOWN_SECONDS, TimeUnit.SECONDS)) {
-                LOG.warning("처리 중인 요청이 " + SHUTDOWN_SECONDS + "초 안에 끝나지 않아 기다리지 않고 종료합니다.");
+            if (!threads.awaitTermination(limit.toMillis(), TimeUnit.MILLISECONDS)) {
+                LOG.warning("처리 중인 요청이 제한 시간 안에 끝나지 않아 기다리지 않고 종료합니다.");
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

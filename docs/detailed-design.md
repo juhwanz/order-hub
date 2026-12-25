@@ -25,11 +25,13 @@
 | | `OrderStore`, `ShipmentStore`, `AccountingFileSender`, `StoreFactory` | 외부 접속용 인터페이스 |
 | | `StoreException`, `FileSendException` | 외부 접속 오류 |
 | `eai.adapter.out` | `JdbcOrderStore`, `JdbcShipmentStore` | JDBC 구현 |
+| | `JdbcSession` | 두 JDBC 구현이 함께 쓰는 연결 하나. 시간 제한, 커밋, 롤백, 오류 구분 |
 | | `FtpAccountingFileSender` | FTP 구현. 업로드 후 크기 확인까지 담당 |
 | `eai.transform` | `OrderXmlParser` | 본문 → 주문자와 상품 목록(`OrderXml`) |
 | | `OrderAssembler` | `USER_ID` 연결, 검증, 제외 목록 생성. 결과는 `AssembledOrders` |
 | | `InvalidXmlException` | 본문 전체를 읽을 수 없는 오류 |
 | | `OrderIdSequence` | 다음 `ORDER_ID` 계산 |
+| | `ShipmentMapper` | 주문 → 배송. 배송 ID를 주문 ID와 같게 정한다 |
 | | `OrderCsvWriter` | 주문 목록 → CSV |
 | `eai.model` | `OrderContent` | 번호를 받기 전의 주문 내용 6개 항목. 이미 저장된 주문과 비교할 때도 쓴다 |
 | | `Order`, `Shipment` | 데이터 (`record`) |
@@ -100,16 +102,18 @@ public interface HistoryStore {
 
 | `kind` | 뜻 | IF-01 | IF-03 |
 | --- | --- | --- | --- |
-| `CONNECTION` | 접속 실패, 연결 끊김, 시간 초과 | 500 `ORDER_SAVE_FAILED` | 이번 실행 종료 |
+| `CONNECTION` | 접속 실패(원인과 관계없이 모두), 연결 끊김, 시간 초과 | 500 `ORDER_SAVE_FAILED` | 이번 실행 종료 |
 | `DUPLICATE_KEY` | PK 중복 | 예약 범위의 주문과 비교. 모두 같으면 저장된 것으로 보고, 다르면 500 `HISTORY_MISMATCH`. 비교할 주문을 조회하지 못하면 500 `RESULT_UNKNOWN` | 저장된 내용이 다르면 `FAIL` |
 | `COMMIT_UNKNOWN` | 커밋 호출 중 오류 | `UNKNOWN` 기록 후 500 `RESULT_UNKNOWN` | `UNKNOWN` 기록 후 이번 실행 종료 |
 | `OTHER` | 그 밖의 DB 오류 | 500 `ORDER_SAVE_FAILED` | `FAIL` 기록 후 다음 주문 |
+
+IF-03에서 접속하거나 주문을 조회하다 난 오류는 `kind`와 관계없이 이번 실행을 끝낸다. 표의 `OTHER`는 주문 하나를 처리하다 난 오류다.
 
 IF-01에서 끝나지 않은 예약이 있으면 `CONNECTION`과 `OTHER`도 `UNKNOWN` 기록 후 500 `RESULT_UNKNOWN`이다. 이전 시도에서 저장됐을 수 있기 때문이다.
 
 `FileSendException`은 `NOT_COMPLETED`(전송 전 실패, 파일이 없음, 크기가 다름. 재시도 가능)와 `UNKNOWN`(확인 불가, 재시도 안 함)으로 구분한다.
 
-예상하지 못한 예외는 500 `INTERNAL_ERROR`로 응답하고 로그에 남긴다. 오류 메시지에 SQL, 접속 주소, 개인정보를 넣지 않는다.
+예상하지 못한 예외는 HTTP 요청이면 500 `INTERNAL_ERROR`로 응답하고 로그에 남긴다. IF-01에서 번호를 예약한 뒤라면 `RESULT_UNKNOWN`이다. IF-03은 그 주문을 `UNKNOWN`으로 남기고 다음 주문으로 넘어간다. 오류 메시지에 SQL, 접속 주소, 개인정보를 넣지 않는다.
 
 ## SQL
 
@@ -124,7 +128,7 @@ INSERT INTO ORDER_TB
   (ORDER_ID, APPLICANT_KEY, USER_ID, ITEM_ID, NAME, ADDRESS, ITEM_NAME, PRICE, STATUS)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'RECEIVED');
 
-SELECT ORDER_ID, USER_ID, ITEM_ID, NAME, ADDRESS, ITEM_NAME, PRICE, STATUS, CREATE_TIME
+SELECT ORDER_ID, USER_ID, ITEM_ID, NAME, ADDRESS, ITEM_NAME, PRICE
 FROM ORDER_TB WHERE APPLICANT_KEY = ? AND STATUS = 'RECEIVED' ORDER BY ORDER_ID;
 
 SELECT ORDER_ID, USER_ID, ITEM_ID, NAME, ADDRESS, ITEM_NAME, PRICE, STATUS, CREATE_TIME
@@ -181,15 +185,19 @@ CREATE INDEX IF NOT EXISTS IX_HISTORY_TX     ON INTERFACE_HISTORY (TX_ID);
 
 이력을 저장할 때마다 `CHECKPOINT SYNC`를 실행한다. 함께 남길 여러 건은 한 트랜잭션으로 저장하고 한 번만 실행한다. 건수에 한계가 없는 `VALIDATE`는 메모리가 부족해지지 않도록 1,000건씩 나눈다. ([ADR-0015](adr/0015-write-history-together.md)) H2는 기본적으로 커밋한 내용을 파일에 조금 늦게 쓴다. 그 사이에 멈추면 IF-01의 번호 예약이 사라져 같은 번호로 다시 저장할 수 없다. 이 명령은 디스크에 실제로 쓸 때까지 기다리므로 정전에도 대비할 수 있다. 개발 PC에서 한 번에 약 5ms가 걸린다. 프로그램 강제 종료는 테스트로 확인했다. 정전은 디스크 쓰기를 요청하는 것까지만 확인했고, 디스크가 요청을 지키지 않거나 고장 나면 막을 수 없다.
 
-`JdbcOrderStore`는 연결을 닫기 전에 항상 롤백한다. Oracle은 자동 커밋을 끈 연결을 그냥 닫으면 커밋하기 때문이다.
+`JdbcSession`은 연결을 닫기 전에 항상 롤백한다. Oracle은 자동 커밋을 끈 연결을 그냥 닫으면 커밋하기 때문이다.
 
-DB 시간 제한은 Oracle 드라이버의 접속 속성(`oracle.net.CONNECT_TIMEOUT`, `oracle.jdbc.ReadTimeout`)으로 건다. H2에는 넣지 않는다.
+DB 시간 제한은 Oracle 드라이버의 접속 속성(`oracle.net.CONNECT_TIMEOUT`, `oracle.jdbc.ReadTimeout`, 밀리초)으로 건다. H2는 모르는 속성이 있으면 접속을 거부하므로 넣지 않는다. 응답하지 않는 로컬 소켓에 접속해 보니 `CONNECT_TIMEOUT`은 TCP 연결까지만 적용되고, 로그인 응답을 기다리는 시간은 `ReadTimeout`만 끊었다. 둘 다 있어야 한다.
+
+Oracle 드라이버는 포트가 닫혀 있을 때 접속 오류를 뜻하는 SQLState `08`이 아니라 `66000`을 준다. 그래서 접속하다 난 오류는 코드를 보지 않고 모두 `CONNECTION`으로 본다.
+
+단일 JAR에는 두 드라이버의 등록 파일(`META-INF/services/java.sql.Driver`)이 하나만 들어갈 수 있다. 드라이버에 든 파일은 빼고, 둘을 모두 적은 `src/main/resources`의 파일을 넣는다.
 
 ## 시작과 종료
 
 시작: 설정 검증 → 이력 테이블 준비 → 결과 없이 멈춘 예약을 `UNKNOWN`으로 기록 → 객체 연결 → HTTP 서버 → 스케줄러. 설정이 틀리거나 이력 DB를 열 수 없으면 시작하지 않는다. 주문 DB, 운송 DB, FTP는 시작할 때 접속되지 않아도 된다.
 
-종료: HTTP 서버와 스케줄러가 새 작업을 받지 않게 하고, 받은 요청이 응답까지 마치기를 최대 60초 기다린 뒤 **이력 DB를 마지막에 닫는다.** HTTP는 스레드 풀을 먼저 `shutdown()`하고 다 끝난 뒤 `HttpServer.stop(0)`을 부른다. 순서를 바꾸면 처리 중인 연결까지 끊긴다. H2는 기본적으로 종료 신호를 받으면 스스로 DB를 닫아 처리 중인 작업의 이력이 빠질 수 있으므로, 주소에 `DB_CLOSE_ON_EXIT=FALSE`를 넣는다. 로컬의 주문 DB와 운송 DB도 H2라서 같다. 저장 도중에 종료 신호를 보내 보니, 이 값이 없으면 저장이 실패하고 있으면 끝까지 저장됐다.
+종료: HTTP 서버와 스케줄러가 새 작업을 받지 않게 하고, 받은 요청이 응답까지, 배송 전달이 처리 중인 주문까지 마치기를 **합쳐서** 최대 60초 기다린 뒤 **이력 DB를 마지막에 닫는다.** HTTP는 스레드 풀을 먼저 `shutdown()`하고 다 끝난 뒤 `HttpServer.stop(0)`을 부른다. 순서를 바꾸면 처리 중인 연결까지 끊긴다. H2는 기본적으로 종료 신호를 받으면 스스로 DB를 닫아 처리 중인 작업의 이력이 빠질 수 있으므로, 주소에 `DB_CLOSE_ON_EXIT=FALSE`를 넣는다. 로컬의 주문 DB와 운송 DB도 H2라서 같다. 저장 도중에 종료 신호를 보내 보니, 이 값이 없으면 저장이 실패하고 있으면 끝까지 저장됐다.
 
 **작업 스레드를 중단시키지 않는다.** `shutdownNow()`나 `interrupt()`를 쓰지 않고 `shutdown()` 뒤에 기다린다. 이력을 쓰는 중에 중단 신호를 받으면 H2가 파일을 닫아 버려, 그 기록이 실패하고 중복 실행을 막는 파일 잠금도 풀린다(직접 확인함).
 
@@ -210,4 +218,4 @@ DB 시간 제한은 Oracle 드라이버의 접속 속성(`oracle.net.CONNECT_TIM
 
 ## 로그
 
-`java.util.logging`으로 콘솔과 `logs/order-hub-번호.log`에 남긴다. 파일은 10MB마다 바꾸고 5개까지 보관한다. 로그 파일을 만들 수 없으면 시작하지 않는다. Java는 종료 신호를 받으면 로그부터 닫으므로, 마무리 작업의 로그가 남도록 `LogFiles`가 이를 막는다. 거래 ID, 인터페이스, 단계, 결과, 걸린 시간을 적는다. 이름, 주소, 비밀번호, 요청 본문은 적지 않는다.
+`java.util.logging`으로 콘솔과 `logs/order-hub-번호.log`에 남긴다. 파일은 10MB마다 바꾸고 5개까지 보관한다. 로그 파일을 만들 수 없으면 시작하지 않는다. Java는 종료 신호를 받으면 로그부터 닫으므로, 마무리 작업의 로그가 남도록 `LogFiles`가 이를 막는다. 이 설정은 로그를 처음 쓰기 전에만 넣을 수 있고 Oracle 드라이버도 로드될 때 로그를 쓰므로, DB에 접속하기 전에 `LogFiles`를 시작한다. 순서가 바뀌면 프로그램이 시작하지 않는다. 거래 ID, 인터페이스, 단계, 결과, 걸린 시간을 적는다. 이름, 주소, 비밀번호, 요청 본문은 적지 않는다.

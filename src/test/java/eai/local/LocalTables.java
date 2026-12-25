@@ -6,9 +6,14 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.time.Duration;
 
 /** 제공 DB에서 확인한 구조로 로컬 테이블을 만든다. 정본은 docs/configuration.md에 있다. */
 public final class LocalTables {
+
+    /** 저장소를 여는 테스트가 함께 쓴다. H2에는 적용되지 않는다. */
+    public static final AppConfig.Timeouts TIMEOUTS =
+            new AppConfig.Timeouts(Duration.ofSeconds(10), Duration.ofSeconds(30));
 
     private static final String MEMORY_URL_PREFIX = "jdbc:h2:mem:";
 

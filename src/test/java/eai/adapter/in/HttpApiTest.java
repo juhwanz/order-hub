@@ -68,6 +68,8 @@ class HttpApiTest {
     /** build.gradle이 테스트에서만 짧게 줄인다. */
     private static final int BODY_SECONDS = Integer.getInteger("sun.net.httpserver.maxReqTime", 30);
 
+    private static final Duration SHUTDOWN_LIMIT = Duration.ofSeconds(60);
+
     @TempDir
     Path dir;
 
@@ -87,7 +89,7 @@ class HttpApiTest {
     @AfterEach
     void close() throws Exception {
         client.close();
-        api.close();
+        api.close(SHUTDOWN_LIMIT);
         history.close();
         orderDb.close();
     }
@@ -329,7 +331,7 @@ class HttpApiTest {
                 client.sendAsync(orders(TWO_ITEMS.getBytes(MS949)), BodyHandlers.ofString());
         await(saving);
 
-        CompletableFuture<Void> closing = CompletableFuture.runAsync(api::close);
+        CompletableFuture<Void> closing = CompletableFuture.runAsync(() -> api.close(SHUTDOWN_LIMIT));
         sleep(Duration.ofMillis(500));
         assertFalse(closing.isDone());
         resume.countDown();
@@ -344,13 +346,13 @@ class HttpApiTest {
 
     private void serve(OrderFlow orders) throws IOException {
         if (api != null) {
-            api.close();
+            api.close(SHUTDOWN_LIMIT);
         }
         api = HttpApi.start(0, 4, orders);
     }
 
     private static OrderStore openStore() throws StoreException {
-        return JdbcOrderStore.open(DB, "MY-KEY");
+        return JdbcOrderStore.open(DB, LocalTables.TIMEOUTS, "MY-KEY");
     }
 
     private URI uri(String path) {

@@ -591,7 +591,7 @@ class OrderFlowTest {
     }
 
     private static OrderStore openStore() throws StoreException {
-        return JdbcOrderStore.open(DB, KEY);
+        return JdbcOrderStore.open(DB, LocalTables.TIMEOUTS, KEY);
     }
 
     private static void assertSaved(OrderResult result, String... orderIds) {

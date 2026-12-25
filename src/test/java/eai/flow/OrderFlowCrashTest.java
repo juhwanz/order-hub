@@ -56,7 +56,7 @@ class OrderFlowCrashTest {
             // 이력은 전부 남거나 전부 빠져야 한다.
             assertEquals(interrupted == 0 ? 1 : 0, history.findByOrderId("A001").size());
 
-            OrderFlow flow = new OrderFlow(() -> JdbcOrderStore.open(orderDb, "MY-KEY"), history);
+            OrderFlow flow = new OrderFlow(() -> JdbcOrderStore.open(orderDb, LocalTables.TIMEOUTS, "MY-KEY"), history);
             OrderResult resent = flow.receive(SampleOrders.eucKr(), false);
 
             assertEquals(expected, resent.code(), resent.message());
@@ -69,7 +69,7 @@ class OrderFlowCrashTest {
     }
 
     private static int savedCount(AppConfig.Database orderDb) throws StoreException {
-        try (OrderStore store = JdbcOrderStore.open(orderDb, "MY-KEY")) {
+        try (OrderStore store = JdbcOrderStore.open(orderDb, LocalTables.TIMEOUTS, "MY-KEY")) {
             return store.findByIdRange("A001", "Z999").size();
         }
     }

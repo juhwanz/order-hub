@@ -2,6 +2,7 @@ package eai.local;
 
 import eai.Main;
 import eai.config.AppConfig;
+import eai.config.LogFiles;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -17,6 +18,9 @@ public final class RunLocal {
     }
 
     public static void main(String[] args) throws Exception {
+        // DB에 처음 접속할 때 Oracle 드라이버가 로그를 초기화한다. 그 뒤에는 종료 중 로그를 지키는 설정을 넣을 수 없다.
+        System.setProperty("java.util.logging.manager", LogFiles.KeepOpenUntilExit.class.getName());
+
         // 실행 옵션을 받지 않으므로 항상 local 프로필이다. 외부 주소는 AppConfig가 거부한다.
         String[] local = {};
         AppConfig config = AppConfig.load(local, Path.of(""));

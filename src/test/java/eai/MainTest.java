@@ -24,9 +24,11 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -66,6 +68,76 @@ class MainTest {
 
         try (H2HistoryStore history = openHistory()) {
             assertEquals(List.of("tx-1"), today(history, Result.UNKNOWN).stream().map(HistoryEntry::txId).toList());
+        }
+    }
+
+    @Test
+    void 시작하면_남아_있던_주문의_배송을_바로_전달한다() throws Exception {
+        writeLocalConfig();
+        AppConfig config = AppConfig.load(NO_ARGS, dir);
+        LocalTables.openShipments(config.shipmentDb()).close();
+        try (Connection orders = LocalTables.openOrders(config.orderDb());
+             PreparedStatement insert = orders.prepareStatement("INSERT INTO ORDER_TB"
+                     + " (ORDER_ID, APPLICANT_KEY, ITEM_ID, ADDRESS, STATUS) VALUES ('A001', ?, 'I1', '서울', 'RECEIVED')")) {
+            insert.setString(1, config.applicant().key());
+            insert.executeUpdate();
+
+            Main app = Main.start(NO_ARGS, dir);
+            try (PreparedStatement shipped = orders.prepareStatement(
+                    "SELECT COUNT(*) FROM ORDER_TB WHERE STATUS = 'SHIPPED'")) {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+                while (count(shipped) == 0) {
+                    assertTrue(System.nanoTime() < deadline, "배송이 전달되지 않았습니다.");
+                    Thread.sleep(20);
+                }
+            } finally {
+                app.stop();
+            }
+        }
+        // 상태를 바꾼 직후에 종료했어도 그 이력까지 남아야 한다.
+        try (H2HistoryStore history = openHistory()) {
+            assertEquals(List.of(Step.SAVE_SHIPMENT, Step.UPDATE_STATUS),
+                    history.findByOrderId("A001").stream().map(HistoryEntry::step).toList());
+        }
+    }
+
+    /** HTTP 요청을 기다리는 동안 배송이 계속되면, 기다린 만큼 다음 주문으로 넘어간다. */
+    @Test
+    void 종료하면_HTTP_요청을_기다리는_동안에도_다음_주문을_전달하지_않는다() throws Exception {
+        int port = writeLocalConfig();
+        AppConfig config = AppConfig.load(NO_ARGS, dir);
+        LocalTables.openShipments(config.shipmentDb()).close();
+        try (Connection orders = LocalTables.openOrders(config.orderDb());
+             PreparedStatement insert = orders.prepareStatement("INSERT INTO ORDER_TB"
+                     + " (ORDER_ID, APPLICANT_KEY, ITEM_ID, ADDRESS, STATUS) VALUES (?, ?, 'I1', '서울', 'RECEIVED')");
+             PreparedStatement shipped = orders.prepareStatement(
+                     "SELECT COUNT(*) FROM ORDER_TB WHERE STATUS = 'SHIPPED'")) {
+            for (int i = 1; i <= 999; i++) {
+                insert.setString(1, "A%03d".formatted(i));
+                insert.setString(2, config.applicant().key());
+                insert.addBatch();
+            }
+            insert.executeBatch();
+
+            Main app = Main.start(NO_ARGS, dir);
+            CompletableFuture<Void> stopping;
+            try (Socket socket = new Socket("127.0.0.1", port)) {
+                socket.setSoTimeout(30_000);
+                socket.getOutputStream().write(("POST /orders HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+                        + "Expect: 100-continue\r\nContent-Length: 1\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                assertEquals("HTTP/1.1 100",
+                        new String(socket.getInputStream().readNBytes(12), StandardCharsets.US_ASCII));
+
+                stopping = CompletableFuture.runAsync(app::stop);
+                Thread.sleep(300);
+                int afterStop = count(shipped);
+                Thread.sleep(500);
+
+                assertFalse(stopping.isDone());
+                assertEquals(afterStop, count(shipped));
+                assertTrue(afterStop < 999, afterStop + "건");
+            }
+            stopping.get(30, TimeUnit.SECONDS);
         }
     }
 
@@ -197,6 +269,13 @@ class MainTest {
 
     private static List<HistoryEntry> today(H2HistoryStore history, Result result) throws Exception {
         return history.findByResult(result, LocalDate.now(ZoneId.of("Asia/Seoul")));
+    }
+
+    private static int count(PreparedStatement statement) throws SQLException {
+        try (ResultSet rows = statement.executeQuery()) {
+            rows.next();
+            return rows.getInt(1);
+        }
     }
 
     private static int get(int port) throws IOException {

@@ -1,16 +1,22 @@
 package eai;
 
 import eai.adapter.in.HttpApi;
+import eai.adapter.in.ShipmentScheduler;
 import eai.adapter.out.JdbcOrderStore;
+import eai.adapter.out.JdbcShipmentStore;
 import eai.config.AppConfig;
 import eai.config.ConfigException;
 import eai.config.LogFiles;
 import eai.flow.OrderFlow;
+import eai.flow.OrderStore;
+import eai.flow.ShipmentFlow;
+import eai.flow.StoreFactory;
 import eai.history.H2HistoryStore;
 import eai.history.HistoryException;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.TimeZone;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -18,11 +24,16 @@ import java.util.logging.Logger;
 /** 객체를 만들어 연결하고, 정해진 순서로 시작하고 끝낸다. */
 public final class Main {
 
+    /** HTTP 요청과 배송 전달이 함께 쓰는 시간이다. */
+    private static final Duration SHUTDOWN_LIMIT = Duration.ofSeconds(60);
+
     private final HttpApi http;
+    private final ShipmentScheduler shipments;
     private final H2HistoryStore history;
 
-    private Main(HttpApi http, H2HistoryStore history) {
+    private Main(HttpApi http, ShipmentScheduler shipments, H2HistoryStore history) {
         this.http = http;
+        this.shipments = shipments;
         this.history = history;
     }
 
@@ -65,11 +76,17 @@ public final class Main {
                 log().warning("지난 실행에서 저장 결과를 남기지 못한 주문 요청이 " + interrupted
                         + "건 있습니다. 이력에서 UNKNOWN을 확인하세요.");
             }
-            OrderFlow orders = new OrderFlow(
-                    () -> JdbcOrderStore.open(config.orderDb(), config.applicant().key()), history);
-            HttpApi http = HttpApi.start(config.server().port(), config.server().threads(), orders);
+            String applicantKey = config.applicant().key();
+            StoreFactory<OrderStore> orderStores =
+                    () -> JdbcOrderStore.open(config.orderDb(), config.timeouts(), applicantKey);
+            HttpApi http = HttpApi.start(
+                    config.server().port(), config.server().threads(), new OrderFlow(orderStores, history));
             log().info("요청을 받습니다. 프로필: " + config.profile() + ", 주소: http://127.0.0.1:" + http.port());
-            return new Main(http, history);
+            // 마지막에 시작한다. 뒤에서 시작이 실패하면 배송을 전달하던 스레드가 닫힌 이력 DB를 쓰게 된다.
+            ShipmentScheduler shipments = ShipmentScheduler.start(new ShipmentFlow(orderStores,
+                    () -> JdbcShipmentStore.open(config.shipmentDb(), config.timeouts(), applicantKey), history),
+                    config.shipmentInterval());
+            return new Main(http, shipments, history);
         } catch (HistoryException | IOException | RuntimeException e) {
             try (history) {
                 throw e;
@@ -79,8 +96,12 @@ public final class Main {
 
     /** 처리 중인 작업이 이력을 남길 수 있도록 이력 DB를 마지막에 닫는다. */
     public void stop() {
-        log().info("종료를 시작합니다. 받은 요청이 끝나기를 기다립니다.");
-        http.close();
+        log().info("종료를 시작합니다. 받은 요청과 배송 전달이 끝나기를 기다립니다.");
+        long startedAt = System.nanoTime();
+        // 요청을 기다리는 동안 배송이 다음 주문으로 넘어가지 않게 둘 다 먼저 멈추게 한다.
+        shipments.requestStop();
+        http.close(SHUTDOWN_LIMIT);
+        shipments.close(SHUTDOWN_LIMIT.minusNanos(System.nanoTime() - startedAt));
         try {
             history.close();
             log().info("종료했습니다.");

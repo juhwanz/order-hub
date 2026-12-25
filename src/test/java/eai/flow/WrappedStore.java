@@ -29,6 +29,16 @@ public class WrappedStore implements OrderStore {
     }
 
     @Override
+    public List<Order> findReceived() throws StoreException {
+        return store.findReceived();
+    }
+
+    @Override
+    public boolean markShipped(String orderId) throws StoreException {
+        return store.markShipped(orderId);
+    }
+
+    @Override
     public void close() {
         store.close();
     }

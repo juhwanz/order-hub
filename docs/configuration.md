@@ -44,6 +44,7 @@ java -cp build/libs/order-hub.jar eai.setup.FetchSettings
 | `--profile=provided` | `secrets/provided.properties` |
 
 - `local`에서는 DB 주소가 `jdbc:h2:file:` 또는 `jdbc:h2:mem:`으로 시작하고 FTP가 `localhost` 또는 `127.0.0.1`일 때만 시작한다. 실수로 제공 환경에 연결하는 것을 막는다. H2도 `tcp`나 `ssl` 주소는 다른 컴퓨터에 접속할 수 있어 거부한다.
+- `provided`는 읽기 전용이 아니다. 켜자마자 스케줄러가 미전달 주문의 배송을 저장한다.
 - 모르는 실행 옵션이 있으면 시작하지 않는다. 오타 때문에 의도와 다른 프로필로 실행되는 것을 막는다.
 - 이력 파일은 프로필마다 나눈다. 로컬에서 보낸 샘플의 해시가 남아 제공 환경에서 409로 막히지 않게 하기 위해서다.
 - 필수 항목이 없거나 숫자 항목이 1보다 작으면 항목 이름만 알려 주고 시작하지 않는다. 값은 출력하지 않는다.
@@ -63,7 +64,7 @@ java -cp build/libs/order-hub.jar eai.setup.FetchSettings
 | `ftp.directory` | 필수 | 업로드 폴더 |
 | `ftp.attempts` | `3` | 최대 업로드 시도 횟수 |
 | `history.db.path` | `data/프로필/history` | 이력 DB 파일 |
-| `timeout.connect.seconds` | `10` | DB와 FTP 접속 제한 시간 |
+| `timeout.connect.seconds` | `10` | DB와 FTP 접속 제한 시간. DB는 TCP 연결까지만 적용되고 로그인부터는 응답 제한 시간을 쓴다 |
 | `timeout.response.seconds` | `30` | DB와 FTP 응답 제한 시간 |
 
 FTP는 수동(passive) 모드, 바이너리 전송, UTF-8 파일명으로 쓴다.
@@ -79,6 +80,10 @@ FTP는 수동(passive) 모드, 바이너리 전송, UTF-8 파일명으로 쓴다
 | `./gradlew build` | 실행할 수 있는 JAR 생성. 라이브러리를 포함한다 |
 
 `runLocal`은 가짜 주문 XML도 `data/local/sample-orders.xml`에 만든다. 테스트용 FTP는 제어 포트와 수동 모드 데이터 포트를 루프백에 연다. 새 파일 업로드와 목록 조회를 지원하며, 올린 파일은 종료 시 사라진다.
+
+시작하면 저장되어 있던 주문의 배송을 바로 전달하고, 이후 `shipment.interval.seconds`마다 전달한다. 새로 보낸 주문이 전달되는 것을 빨리 보려면 `config/local.properties`의 값을 줄이거나 프로그램을 다시 시작한다.
+
+JAR로 실행하면 테이블을 만들지 않는다. `runLocal`을 한 번 실행한 뒤에 쓴다. 테이블이 없으면 배송 전달이 주기마다 `SAVE_SHIPMENT / FAIL`을 남긴다.
 
 파일 DB 내용은 종료 후에도 남는다. 메모리 DB를 쓰려면 `jdbc:h2:mem:order;MODE=Oracle`처럼 URL에 이름을 지정한다. `runLocal`은 DB 연결을 실행 중에 유지하므로 애플리케이션이 접속을 끊었다 다시 열어도 테이블과 데이터가 남아 있다. 끝낼 때는 Ctrl+C를 누른다. 처리 중인 요청을 마친 뒤 DB와 FTP를 닫는다.
 
