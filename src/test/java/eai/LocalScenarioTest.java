@@ -11,6 +11,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.net.Socket;
@@ -33,6 +35,7 @@ import java.util.TreeMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -109,9 +112,7 @@ class LocalScenarioTest {
             assertTrue(resent.statusCode() == 201 || resent.statusCode() == 409, resent.body());
             assertEquals(ORDER_IDS, texts(JSON.readTree(resent.body()).get("orderIds")));
             waitUntil("모든 배송", () -> ordersWithShipmentHistory() == VALID_ITEMS);
-            HttpResponse<String> accounting = http.send(
-                    request("/accounting-files").POST(HttpRequest.BodyPublishers.noBody()).build(),
-                    HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> accounting = requestAccountingFile().get(30, TimeUnit.SECONDS);
             assertEquals(201, accounting.statusCode(), accounting.body());
 
             assertNoPrivateData("이력", history("SUCCESS") + history("FAIL") + history("SKIP") + history("UNKNOWN"));
@@ -127,6 +128,49 @@ class LocalScenarioTest {
             assertEquals(ORDER_IDS, orderIdsIn(ftp.files().get(fileName)));
             // 배송의 상품과 주소는 끝낼 때마다 assertConsistent()가 비교한다.
             assertTrue(orders.values().stream().allMatch(order -> order.status().equals("SHIPPED")));
+        }
+    }
+
+    /** left는 끝낸 직후 FTP에 있어야 할 파일 수. 시점이 의도대로 만들어졌는지 확인한다. */
+    @ParameterizedTest
+    @CsvSource({"false, 0", "true, 1"})
+    void 회계_파일을_올리다_강제로_끝나도_다시_요청하면_새_파일이_온전하고_주문은_그대로다(boolean uploaded, int left)
+            throws Exception {
+        try (LocalFtpServer ftp = LocalFtpServer.start(config.ftp())) {
+            startProgram();
+            assertEquals(201, sendXml().get(30, TimeUnit.SECONDS).statusCode());
+            waitUntil("모든 배송", () -> countSuccess("UPDATE_STATUS") == VALID_ITEMS);
+            AtomicBoolean killed = new AtomicBoolean();
+            ftp.intercept("STOR", real -> (command, session) -> {
+                boolean first = killed.compareAndSet(false, true);
+                if (!first || uploaded) {
+                    real.handleCommand(command, session);
+                }
+                if (first) {
+                    // 이 연결의 다음 명령에 답하기 전이라, 프로그램은 올린 결과를 확인하지 못하고 죽는다.
+                    program.destroyForcibly().waitFor();
+                }
+            });
+
+            requestAccountingFile();
+            assertTrue(program.waitFor(30, TimeUnit.SECONDS), "파일을 올리지 않았습니다.");
+            assertEquals(left, ftp.files().size());
+            assertConsistent();
+            Map<String, OrderRow> before = orders();
+
+            startProgram();
+            // 올라갔는지 모르는 파일은 성공으로 남지 않아, 회계팀이 이력에서 구분할 수 있다.
+            assertEquals(1, countSuccess("CREATE_FILE"));
+            assertEquals(0, countSuccess("UPLOAD_FTP"));
+            HttpResponse<String> retried = requestAccountingFile().get(30, TimeUnit.SECONDS);
+            assertEquals(201, retried.statusCode(), retried.body());
+            stop();
+
+            assertEquals(left + 1, ftp.files().size());
+            String fileName = JSON.readTree(retried.body()).get("fileName").textValue();
+            assertEquals(ORDER_IDS, orderIdsIn(ftp.files().get(fileName)));
+            assertEquals(before, orders());
+            assertEquals(ORDER_IDS, List.copyOf(shipments().keySet()));
         }
     }
 
@@ -190,6 +234,11 @@ class LocalScenarioTest {
 
     private CompletableFuture<HttpResponse<String>> sendXml() {
         return http.sendAsync(request("/orders").POST(HttpRequest.BodyPublishers.ofByteArray(XML)).build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    private CompletableFuture<HttpResponse<String>> requestAccountingFile() {
+        return http.sendAsync(request("/accounting-files").POST(HttpRequest.BodyPublishers.noBody()).build(),
                 HttpResponse.BodyHandlers.ofString());
     }
 
