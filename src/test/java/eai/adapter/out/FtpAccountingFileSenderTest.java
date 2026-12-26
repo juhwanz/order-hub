@@ -16,7 +16,9 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -55,6 +57,28 @@ class FtpAccountingFileSenderTest {
 
         assertEquals(Set.of(FILE), server.files().keySet());
         assertArrayEquals(CONTENT, server.files().get(FILE));
+    }
+
+    /** 알려 줘야만 UTF-8로 읽는 서버가 있다. 이 명령을 모르는 서버에도 올라가는 것은 다른 테스트가 모두 확인한다. */
+    @Test
+    void 파일을_올리거나_다시_연결해_확인하기_전에_파일명이_UTF8이라고_알린다() throws Exception {
+        List<String> commands = new CopyOnWriteArrayList<>();
+        server.intercept("OPTS", unknown -> (command, session) -> {
+            commands.add("OPTS " + String.join(" ", command.getParameters()));
+            session.sendReply(200, "ok");
+        });
+        server.intercept("STOR", real -> (command, session) -> {
+            commands.add("STOR");
+            closeInsteadOfFinalReply(real).handleCommand(command, session);
+        });
+        server.intercept("LIST", real -> (command, session) -> {
+            commands.add("LIST");
+            real.handleCommand(command, session);
+        });
+
+        sender().send(FILE, CONTENT);
+
+        assertEquals(List.of("OPTS UTF8 ON", "STOR", "OPTS UTF8 ON", "LIST"), commands);
     }
 
     // 전송을 시작하기 전의 실패

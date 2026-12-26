@@ -67,7 +67,7 @@ java -cp build/libs/order-hub.jar eai.setup.FetchSettings
 | `timeout.connect.seconds` | `10` | DB와 FTP 접속 제한 시간. DB는 TCP 연결까지만 적용되고 로그인부터는 응답 제한 시간을 쓴다 |
 | `timeout.response.seconds` | `30` | DB와 FTP 응답 제한 시간 |
 
-FTP는 수동(passive) 모드, 바이너리 전송, UTF-8 파일명으로 쓴다.
+FTP는 수동(passive) 모드, 바이너리 전송, UTF-8 파일명으로 쓴다. 로그인하면 `OPTS UTF8 ON`으로 UTF-8을 쓴다고 알린다. 알려 주지 않으면 한글 파일명을 다른 인코딩으로 읽는 서버가 있고, 깨진 이름으로 올라간 파일은 고칠 수 없기 때문이다. 이 명령을 모르는 서버가 거부하면 무시하고 계속한다.
 
 ## 로컬 환경
 

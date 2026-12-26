@@ -84,8 +84,14 @@ public final class FtpAccountingFileSender implements AccountingFileSender {
         client.connect(ftp.host(), ftp.port());
         // 접속하면 기본값으로 돌아가므로 접속한 뒤에 정한다.
         client.enterLocalPassiveMode();
-        boolean ready = FTPReply.isPositiveCompletion(client.getReplyCode())
-                && client.login(ftp.user(), ftp.password())
+        boolean loggedIn = FTPReply.isPositiveCompletion(client.getReplyCode())
+                && client.login(ftp.user(), ftp.password());
+        if (loggedIn) {
+            // 알려 줘야만 파일명을 UTF-8로 읽는 서버가 있다. 깨진 이름으로 올라가면 고칠 수 없다.
+            // 이 명령을 모르는 서버는 거부만 하므로 답을 확인하지 않는다.
+            client.sendCommand("OPTS", "UTF8 ON");
+        }
+        boolean ready = loggedIn
                 && client.setFileType(FTP.BINARY_FILE_TYPE)
                 && client.changeWorkingDirectory(ftp.directory());
         if (!ready) {
