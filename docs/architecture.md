@@ -55,6 +55,8 @@ flowchart LR
 
 ## 패키지
 
+![flow는 인터페이스만 쓰고 adapter.out이 그 인터페이스를 구현하며, history와 transform을 함께 쓰는 코드 구조](images/architecture.png)
+
 | 패키지 | 역할 | EAI 개념 |
 | --- | --- | --- |
 | `eai.adapter.in` | HTTP 요청 수신, 스케줄 실행 | 수신 어댑터 |

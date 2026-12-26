@@ -33,7 +33,7 @@
 | R4 처리 추적 | [이력 테이블](data-model.md#interface_history), [이력 API](api.md) | ADR-0007 | 이력 조회 테스트 |
 | EAI 특성 | [아키텍처](architecture.md) | ADR-0002 | 가짜 어댑터로 바꿔 테스트 |
 | 필요한 라이브러리만 | [기술](architecture.md#기술) | ADR-0001 | 의존성 목록 확인 |
-| 삭제 권한 없음 | [프로필](configuration.md#프로필) | - | 연결 전 점검 |
+| 삭제 권한 없음 | [프로필](configuration.md#프로필) | - | [연결 전 점검](provided-run.md#연결-전-점검) |
 | 작업 단위 커밋 | `AGENTS.md` | - | 제출 전 확인 |
 
 ## 제공 환경에서 확인한 사실

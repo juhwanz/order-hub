@@ -21,6 +21,8 @@ Codex와 Claude Code가 함께 따르는 작업 지침이다. `CLAUDE.md`는 이
 | `docs/configuration.md` | 설정 항목, 프로필, 로컬 환경 |
 | `docs/api.md` | API 명세 |
 | `docs/testing.md` | 테스트 단계와 통과 기준 |
+| `docs/running.md` | 로컬 실행과 시연 순서 |
+| `docs/provided-run.md` | 제공 환경 점검, 실행 순서, 결과 |
 | `docs/adr/` | 결정과 이유 |
 
 ## 절대 규칙

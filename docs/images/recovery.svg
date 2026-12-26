@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="470" viewBox="0 0 1000 470" font-family="Apple SD Gothic Neo, Noto Sans KR, Malgun Gothic, sans-serif">
+<title>배송 저장 직후 프로그램이 죽어도 다시 실행하면 배송이 한 건만 남는 과정</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker>
+<marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="#15803d"/></marker>
+</defs>
+<rect width="1000" height="470" fill="#ffffff"/>
+<text x="20" y="38" font-size="20" fill="#dc2626" font-weight="700" text-anchor="start">첫 실행: 배송을 저장한 직후 프로그램이 죽음</text>
+<rect x="20" y="60" width="196" height="80" rx="10" fill="#fff" stroke="#94a3b8" stroke-width="1.5" />
+<text x="118.0" y="95.0" font-size="19" fill="#111827" font-weight="700" text-anchor="middle">미전달 주문 조회</text>
+<text x="118.0" y="120.0" font-size="16" fill="#4b5563" font-weight="400" text-anchor="middle">A001 · RECEIVED</text>
+<line x1="218" y1="100" x2="260" y2="100" stroke="#475569" stroke-width="2" marker-end="url(#a)" />
+<rect x="264" y="60" width="196" height="80" rx="10" fill="#fff" stroke="#1d4ed8" stroke-width="2" />
+<text x="362.0" y="95.0" font-size="19" fill="#111827" font-weight="700" text-anchor="middle">배송 저장</text>
+<text x="362.0" y="120.0" font-size="16" fill="#4b5563" font-weight="400" text-anchor="middle">A001 커밋 완료</text>
+<path d="M473.0 89L495.0 111M495.0 89L473.0 111" stroke="#dc2626" stroke-width="5" stroke-linecap="round"/>
+<text x="484.0" y="166" font-size="17" fill="#dc2626" font-weight="700" text-anchor="middle">강제 종료</text>
+<rect x="508" y="60" width="196" height="80" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="606.0" y="95" font-size="19" fill="#64748b" font-weight="700" text-anchor="middle">상태 변경</text>
+<text x="606.0" y="120" font-size="16" fill="#64748b" font-weight="400" text-anchor="middle">실행하지 못함</text>
+<rect x="764" y="60" width="216" height="80" rx="10" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5" />
+<text x="872" y="95" font-size="19" fill="#111827" font-weight="700" text-anchor="middle">배송 1건</text>
+<text x="872" y="120" font-size="16" fill="#4b5563" font-weight="400" text-anchor="middle">주문은 아직 RECEIVED</text>
+<text x="20" y="226" font-size="20" fill="#15803d" font-weight="700" text-anchor="start">다시 실행: 남은 일만 이어서 처리</text>
+<rect x="20" y="248" width="196" height="80" rx="10" fill="#fff" stroke="#94a3b8" stroke-width="1.5" />
+<text x="118.0" y="283.0" font-size="19" fill="#111827" font-weight="700" text-anchor="middle">미전달 주문 조회</text>
+<text x="118.0" y="308.0" font-size="16" fill="#4b5563" font-weight="400" text-anchor="middle">A001이 다시 대상이 됨</text>
+<line x1="218" y1="288" x2="260" y2="288" stroke="#475569" stroke-width="2" marker-end="url(#a)" />
+<rect x="264" y="248" width="196" height="80" rx="10" fill="#fff" stroke="#1d4ed8" stroke-width="2" />
+<text x="362.0" y="283.0" font-size="19" fill="#111827" font-weight="700" text-anchor="middle">배송 저장 시도</text>
+<text x="362.0" y="308.0" font-size="16" fill="#4b5563" font-weight="400" text-anchor="middle">PK 중복 → 건너뜀</text>
+<line x1="462" y1="288" x2="504" y2="288" stroke="#475569" stroke-width="2" marker-end="url(#a)" />
+<rect x="508" y="248" width="196" height="80" rx="10" fill="#fff" stroke="#94a3b8" stroke-width="1.5" />
+<text x="606.0" y="283.0" font-size="19" fill="#111827" font-weight="700" text-anchor="middle">상태 변경</text>
+<text x="606.0" y="308.0" font-size="16" fill="#4b5563" font-weight="400" text-anchor="middle">RECEIVED → SHIPPED</text>
+<line x1="706" y1="288" x2="760" y2="288" stroke="#15803d" stroke-width="2" marker-end="url(#g)" />
+<rect x="764" y="248" width="216" height="80" rx="10" fill="#f0fdf4" stroke="#15803d" stroke-width="2" />
+<text x="872" y="283" font-size="19" fill="#15803d" font-weight="700" text-anchor="middle">배송 1건</text>
+<text x="872" y="308" font-size="16" fill="#4b5563" font-weight="400" text-anchor="middle">주문은 SHIPPED</text>
+<rect x="20" y="368" width="960" height="82" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.5" />
+<text x="500" y="402" font-size="18" fill="#111827" font-weight="700" text-anchor="middle">배송 번호를 주문 번호와 같게 만들어, DB의 PK가 두 번째 저장을 거부한다.</text>
+<text x="500" y="430" font-size="17" fill="#4b5563" font-weight="400" text-anchor="middle">배송을 먼저 저장하고 상태를 나중에 바꾸므로, 어디서 멈춰도 배송이 빠지지 않는다.</text>
+</svg>

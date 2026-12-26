@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="500" viewBox="0 0 1000 500" font-family="Apple SD Gothic Neo, Noto Sans KR, Malgun Gothic, sans-serif">
+<title>쇼핑몰 주문이 order-hub를 거쳐 주문 DB, 회계 FTP, 운송 DB로 전달되는 흐름</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker>
+<marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="#15803d"/></marker>
+</defs>
+<rect width="1000" height="500" fill="#ffffff"/>
+<rect x="292" y="20" width="416" height="460" rx="16" fill="#eff6ff" stroke="#1d4ed8" stroke-width="2" />
+<text x="500" y="56" font-size="24" fill="#1d4ed8" font-weight="700" text-anchor="middle">order-hub</text>
+<rect x="20" y="78" width="180" height="78" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" />
+<text x="110.0" y="112.0" font-size="19" fill="#111827" font-weight="700" text-anchor="middle">쇼핑몰</text>
+<text x="110.0" y="137.0" font-size="16" fill="#4b5563" font-weight="400" text-anchor="middle">주문 XML 전송</text>
+<line x1="202" y1="117.0" x2="312" y2="117.0" stroke="#475569" stroke-width="2" marker-end="url(#a)" />
+<rect x="316" y="78" width="368" height="78" rx="10" fill="#fff" stroke="#1d4ed8" stroke-width="1.5" />
+<text x="500.0" y="112.0" font-size="19" fill="#111827" font-weight="700" text-anchor="middle">IF-01 주문 저장</text>
+<text x="500.0" y="137.0" font-size="16" fill="#4b5563" font-weight="400" text-anchor="middle">검증 → 번호 예약 → 저장</text>
+<line x1="686" y1="117.0" x2="796" y2="117.0" stroke="#475569" stroke-width="2" marker-end="url(#a)" />
+<rect x="800" y="78" width="180" height="78" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" />
+<text x="890.0" y="112.0" font-size="19" fill="#111827" font-weight="700" text-anchor="middle">주문 DB</text>
+<text x="890.0" y="137.0" font-size="16" fill="#4b5563" font-weight="400" text-anchor="middle">ORDER_TB</text>
+<rect x="20" y="176" width="180" height="78" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" />
+<text x="110.0" y="210.0" font-size="19" fill="#111827" font-weight="700" text-anchor="middle">회계 파일 요청자</text>
+<text x="110.0" y="235.0" font-size="16" fill="#4b5563" font-weight="400" text-anchor="middle">파일 생성 요청</text>
+<line x1="202" y1="215.0" x2="312" y2="215.0" stroke="#475569" stroke-width="2" marker-end="url(#a)" />
+<rect x="316" y="176" width="368" height="78" rx="10" fill="#fff" stroke="#1d4ed8" stroke-width="1.5" />
+<text x="500.0" y="210.0" font-size="19" fill="#111827" font-weight="700" text-anchor="middle">IF-02 회계 전달</text>
+<text x="500.0" y="235.0" font-size="16" fill="#4b5563" font-weight="400" text-anchor="middle">주문 조회 → CSV → 업로드 확인</text>
+<line x1="686" y1="215.0" x2="796" y2="215.0" stroke="#475569" stroke-width="2" marker-end="url(#a)" />
+<rect x="800" y="176" width="180" height="78" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" />
+<text x="890.0" y="210.0" font-size="19" fill="#111827" font-weight="700" text-anchor="middle">회계 FTP</text>
+<text x="890.0" y="235.0" font-size="16" fill="#4b5563" font-weight="400" text-anchor="middle">CSV 파일</text>
+<rect x="316" y="274" width="368" height="78" rx="10" fill="#fff" stroke="#1d4ed8" stroke-width="1.5" />
+<text x="500.0" y="308.0" font-size="19" fill="#111827" font-weight="700" text-anchor="middle">IF-03 배송 전달</text>
+<text x="500.0" y="333.0" font-size="16" fill="#4b5563" font-weight="400" text-anchor="middle">5분마다 미전달 주문을 찾아 저장</text>
+<line x1="686" y1="313.0" x2="796" y2="313.0" stroke="#475569" stroke-width="2" marker-end="url(#a)" />
+<rect x="800" y="274" width="180" height="78" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" />
+<text x="890.0" y="308.0" font-size="19" fill="#111827" font-weight="700" text-anchor="middle">운송 DB</text>
+<text x="890.0" y="333.0" font-size="16" fill="#4b5563" font-weight="400" text-anchor="middle">SHIPMENT_TB</text>
+<rect x="20" y="384" width="180" height="78" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" />
+<text x="110.0" y="418.0" font-size="19" fill="#111827" font-weight="700" text-anchor="middle">운영 담당자</text>
+<text x="110.0" y="443.0" font-size="16" fill="#4b5563" font-weight="400" text-anchor="middle">처리 이력 조회</text>
+<line x1="202" y1="423.0" x2="312" y2="423.0" stroke="#475569" stroke-width="2" marker-end="url(#a)" />
+<rect x="316" y="384" width="368" height="78" rx="10" fill="#fff" stroke="#15803d" stroke-width="1.5" />
+<text x="500.0" y="418.0" font-size="19" fill="#15803d" font-weight="700" text-anchor="middle">처리 이력</text>
+<text x="500.0" y="443.0" font-size="16" fill="#4b5563" font-weight="400" text-anchor="middle">모든 단계의 성공·실패·원인 기록</text>
+<line x1="686" y1="423.0" x2="796" y2="423.0" stroke="#475569" stroke-width="2" marker-end="url(#a)" />
+<rect x="800" y="384" width="180" height="78" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" />
+<text x="890.0" y="418.0" font-size="19" fill="#111827" font-weight="700" text-anchor="middle">이력 DB</text>
+<text x="890.0" y="443.0" font-size="16" fill="#4b5563" font-weight="400" text-anchor="middle">H2 파일</text>
+</svg>
