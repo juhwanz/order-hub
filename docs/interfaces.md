@@ -115,7 +115,7 @@ UTF-8로 보낸 한글은 글자 수가 짝수면 MS949로도 오류 없이 읽�
 | 커밋 도중 연결이 끊김, 또는 예약한 뒤 예상하지 못한 예외 | `SAVE_ORDER / UNKNOWN` | 500 `RESULT_UNKNOWN` |
 | 예약하기 전에 예상하지 못한 예외 | `SAVE_ORDER / FAIL` | 500 `INTERNAL_ERROR` |
 
-내용은 `USER_ID`, `ITEM_ID`, `NAME`, `ADDRESS`, `ITEM_NAME`, `PRICE`를 비교한다. `STATUS`와 `CREATE_TIME`은 저장한 뒤에 정해지거나 바뀌므로 비교하지 않는다. 이력에는 다른 컬럼의 이름만 적는다.
+내용은 `USER_ID`, `ITEM_ID`, `NAME`, `ADDRESS`, `ITEM_NAME`, `PRICE`를 비교한다. `STATUS`와 `CREATE_TIME`은 저장한 뒤에 정해지거나 바뀌므로 비교하지 않는다. 이력에는 다른 컬럼의 이름만 적는다. 예약한 번호인지도 하나씩 대조한다. DB를 문자열 범위로 조회하면 `A999`와 `B001` 사이에 우리가 주지 않는 `B000`도 나오므로, 건수만 세면 안 된다.
 
 끝나지 않은 예약이 있는 XML은 이전 시도에서 이미 저장됐을 수 있다. 이때 저장되지 않았다고 답하면 보낸 쪽이 XML을 고쳐 다시 보내 중복될 수 있으므로, 이번 시도의 실패가 확실해도 다르게 응답한다.
 

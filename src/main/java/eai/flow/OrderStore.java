@@ -11,7 +11,7 @@ public interface OrderStore extends AutoCloseable {
     /** 마지막 ORDER_ID. 없으면 빈 값. */
     Optional<String> findLastOrderId() throws StoreException;
 
-    /** 번호가 범위 안에 있는 주문. ORDER_ID 순서. 이전 시도에서 저장됐는지 비교할 때 쓴다. */
+    /** 번호가 문자열로 비교해 범위 안에 있는 주문. ORDER_ID 순서. B000처럼 우리가 주지 않는 번호도 나올 수 있다. */
     List<Order> findByIdRange(String firstOrderId, String lastOrderId) throws StoreException;
 
     /** 한 트랜잭션으로 모두 저장하고 커밋한다. 실패하면 모두 롤백한다. */

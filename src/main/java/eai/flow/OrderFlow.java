@@ -271,9 +271,12 @@ public final class OrderFlow {
         return true;
     }
 
+    /** 문자열 범위로 조회하면 A999와 B001 사이의 B000처럼 예약하지 않은 번호도 나온다. 예약한 번호만 남겨 센다. */
     private static List<Order> findAllSaved(OrderStore store, List<String> orderIds, String range)
             throws StoreException, MismatchException {
-        List<Order> saved = store.findByIdRange(orderIds.getFirst(), orderIds.getLast());
+        Set<String> reserved = Set.copyOf(orderIds);
+        List<Order> saved = store.findByIdRange(orderIds.getFirst(), orderIds.getLast()).stream()
+                .filter(order -> reserved.contains(order.orderId())).toList();
         if (saved.size() != orderIds.size()) {
             throw new MismatchException(range,
                     "예약한 번호 " + orderIds.size() + "개 중 " + saved.size() + "개만 저장되어 있습니다.");

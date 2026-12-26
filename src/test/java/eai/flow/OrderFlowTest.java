@@ -20,6 +20,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -190,6 +192,32 @@ class OrderFlowTest {
         assertEquals(Code.HISTORY_MISMATCH, mismatch.code());
         assertTrue(mismatch.message().contains("NAME"), mismatch.message());
         assertFalse(mismatch.message().contains("김철수"));
+    }
+
+    /** 우리는 A999 다음에 B001을 주지만, 문자열 범위로 조회하면 B000도 나온다. 건수만 세면 없는 B001을 있다고 답한다. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void 예약하지_않은_번호의_주문을_예약한_주문으로_세지_않는다(boolean finished) throws Exception {
+        reserveAcrossLetters(finished);
+        OrderContent first = new OrderContent("U1", "I1", "홍길동", "서울", "티셔츠", "20000");
+        OrderContent second = new OrderContent("U1", "I2", "홍길동", "서울", "티셔츠", "20000");
+        try (OrderStore store = openStore()) {
+            store.insertAll(List.of(new Order("A999", first), new Order("B000", second)));
+        }
+
+        OrderResult missing = flow.receive(TWO_ITEMS, false);
+
+        assertEquals(Code.HISTORY_MISMATCH, missing.code());
+        assertTrue(missing.message().contains("2개 중 1개"), missing.message());
+
+        try (OrderStore store = openStore()) {
+            store.insertAll(List.of(new Order("B001", second)));
+        }
+        OrderResult saved = flow.receive(TWO_ITEMS, false);
+
+        assertEquals(finished ? Code.DUPLICATE_REQUEST : Code.SAVED, saved.code());
+        assertTrue(saved.alreadySaved());
+        assertEquals(List.of("A999", "B001"), saved.orderIds());
     }
 
     @Test
@@ -734,6 +762,14 @@ class OrderFlowTest {
         try (Connection connection = DriverManager.getConnection(DB.url(), DB.user(), DB.password());
              PreparedStatement statement = connection.prepareStatement(sql)) {
             assertEquals(2, statement.executeUpdate());
+        }
+    }
+
+    private void reserveAcrossLetters(boolean finished) throws Exception {
+        history.record(HistoryEntry.now("old-tx", Step.RECEIVE, Result.SUCCESS, null, sha256(TWO_ITEMS), null));
+        history.record(HistoryEntry.now("old-tx", Step.RESERVE_ID, Result.SUCCESS, null, "A999~B001", null));
+        if (finished) {
+            history.record(HistoryEntry.now("old-tx", Step.SAVE_ORDER, Result.SUCCESS, null, "A999~B001", null));
         }
     }
 
