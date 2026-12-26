@@ -15,8 +15,14 @@ sequenceDiagram
     C->>F: POST /orders (XML)
     F->>H: 같은 본문 해시의 마지막 번호 예약 조회
     alt 저장이 끝난 예약이고 force=true가 아님
-        F->>H: RECEIVE / SKIP
-        F-->>C: 409 (기존 주문 번호, 제외된 상품)
+        F->>O: 예약 범위의 주문을 조회해 번호와 내용 비교
+        alt 모두 있고 내용도 같음
+            F->>H: RECEIVE / SKIP
+            F-->>C: 409 (기존 주문 번호, 제외된 상품)
+        else 없거나 다름, 또는 조회할 수 없음
+            F->>H: SAVE_ORDER / FAIL 또는 UNKNOWN
+            F-->>C: 500 (HISTORY_MISMATCH 또는 RESULT_UNKNOWN)
+        end
     else 예약 없음, 끝나지 않은 예약, 또는 force=true
         F->>F: XML 파싱
         F->>H: RECEIVE / SUCCESS (해시 포함)
