@@ -138,11 +138,96 @@ class OrderFlowTest {
         history.record(HistoryEntry.now("old-tx", Step.RECEIVE, Result.SUCCESS, null, sha256(unreadable), null));
         history.record(HistoryEntry.now("old-tx", Step.RESERVE_ID, Result.SUCCESS, null, "A001~A002", null));
         history.record(HistoryEntry.now("old-tx", Step.SAVE_ORDER, Result.SUCCESS, null, "A001~A002", null));
+        // 읽지 못하면 내용은 비교할 수 없고, 번호가 모두 있는지만 확인한다.
+        assertEquals(Code.HISTORY_MISMATCH, flow.receive(unreadable, false).code());
+        OrderContent content = new OrderContent("U1", "I1", "홍길동", "서울", "티셔츠", "20000");
+        try (OrderStore store = openStore()) {
+            store.insertAll(List.of(new Order("A001", content), new Order("A002", content)));
+        }
 
         OrderResult result = flow.receive(unreadable, false);
 
         assertEquals(Code.DUPLICATE_REQUEST, result.code());
         assertEquals(List.of("A001", "A002"), result.orderIds());
+        assertTrue(result.message().contains("제외된 상품"), result.message());
+    }
+
+    /** 이력 파일을 다른 주문 DB에 쓰거나 주문 DB가 비워진 경우다. 409로 답하면 저장된 줄 알고 주문이 빠진다. */
+    @Test
+    void 저장이_끝났다는_주문이_DB에_없으면_멈추고_force면_새_번호로_저장한다() throws Exception {
+        OrderResult first = flow.receive(TWO_ITEMS, false);
+        execute("DELETE FROM ORDER_TB");
+
+        OrderResult mismatch = flow.receive(TWO_ITEMS, false);
+
+        assertEquals(Code.HISTORY_MISMATCH, mismatch.code());
+        assertEquals(List.of(), mismatch.orderIds());
+        assertTrue(mismatch.message().contains(first.txId()), mismatch.message());
+        assertEquals(0, savedCount());
+        assertEquals(1, count(Step.SAVE_ORDER, Result.FAIL));
+        assertEquals(0, count(Step.RECEIVE, Result.SKIP));
+
+        assertSaved(flow.receive(TWO_ITEMS, true), "A003", "A004");
+        assertEquals(Code.DUPLICATE_REQUEST, flow.receive(TWO_ITEMS, false).code());
+    }
+
+    @Test
+    void 저장이_끝난_XML도_지원자_키가_바뀌면_내_주문이_없으므로_멈춘다() throws Exception {
+        flow.receive(TWO_ITEMS, false);
+
+        OrderFlow otherKey = new OrderFlow(() -> JdbcOrderStore.open(DB, LocalTables.TIMEOUTS, "OTHER-KEY"), history);
+
+        assertEquals(Code.HISTORY_MISMATCH, otherKey.receive(TWO_ITEMS, false).code());
+    }
+
+    @Test
+    void 저장이_끝났다는_번호에_다른_주문이_있으면_멈추고_다른_컬럼만_알린다() throws Exception {
+        flow.receive(TWO_ITEMS, false);
+        execute("UPDATE ORDER_TB SET NAME = '김철수' WHERE APPLICANT_KEY = 'MY-KEY'");
+
+        OrderResult mismatch = flow.receive(TWO_ITEMS, false);
+
+        assertEquals(Code.HISTORY_MISMATCH, mismatch.code());
+        assertTrue(mismatch.message().contains("NAME"), mismatch.message());
+        assertFalse(mismatch.message().contains("김철수"));
+    }
+
+    @Test
+    void 저장이_끝난_주문을_확인하지_못하면_알_수_없음이고_다시_보내면_409다() throws Exception {
+        flow.receive(TWO_ITEMS, false);
+        List<StoreFactory<OrderStore>> broken = List.of(
+                () -> {
+                    throw new StoreException(Kind.CONNECTION, "만든 접속 오류");
+                },
+                () -> {
+                    throw new IllegalStateException("만든 오류");
+                });
+
+        for (StoreFactory<OrderStore> stores : broken) {
+            OrderResult unknown = new OrderFlow(stores, history).receive(TWO_ITEMS, false);
+            assertEquals(Code.RESULT_UNKNOWN, unknown.code());
+            assertTrue(unknown.message().contains("A001~A002"), unknown.message());
+        }
+
+        assertEquals(Code.DUPLICATE_REQUEST, flow.receive(TWO_ITEMS, false).code());
+        assertEquals(2, savedCount());
+    }
+
+    /** 검증 코드가 바뀌어 상품 수가 달라졌으면 지금 검증한 제외 목록은 그때의 결과가 아니다. */
+    @Test
+    void 다시_검증한_상품_수가_저장한_수와_다르면_제외_목록은_모른다고_알린다() throws Exception {
+        history.record(HistoryEntry.now("old-tx", Step.RECEIVE, Result.SUCCESS, null, sha256(TWO_ITEMS), null));
+        history.record(HistoryEntry.now("old-tx", Step.RESERVE_ID, Result.SUCCESS, null, "A001~A001", null));
+        history.record(HistoryEntry.now("old-tx", Step.SAVE_ORDER, Result.SUCCESS, null, "A001~A001", null));
+        try (OrderStore store = openStore()) {
+            store.insertAll(List.of(
+                    new Order("A001", new OrderContent("U1", "I1", "홍길동", "서울", "티셔츠", "20000"))));
+        }
+
+        OrderResult result = flow.receive(TWO_ITEMS, false);
+
+        assertEquals(Code.DUPLICATE_REQUEST, result.code());
+        assertEquals(List.of("A001"), result.orderIds());
         assertTrue(result.message().contains("제외된 상품"), result.message());
     }
 

@@ -11,7 +11,6 @@ import eai.history.Reservation;
 import eai.model.Order;
 import eai.model.OrderContent;
 import eai.transform.AssembledOrders;
-import eai.transform.AssembledOrders.Excluded;
 import eai.transform.InvalidXmlException;
 import eai.transform.OrderAssembler;
 import eai.transform.OrderIdSequence;
@@ -85,23 +84,52 @@ public final class OrderFlow {
     }
 
     /**
-     * 첫 응답을 받지 못해 다시 보낸 쪽은 제외된 상품이 있었는지 모른다. 기존 번호만 주면 모두 저장된 줄 안다.
-     * 본문이 같으면 검증 결과도 같으므로 다시 읽어 알려 준다.
+     * 이력에는 저장이 끝났다고 남은 XML이다. 이력 파일이 다른 주문 DB의 것일 수 있으므로 주문이 있는지 확인하고 답한다.
+     * 확인하지 않고 409로 답하면 보낸 쪽은 저장된 줄 알고, 주문이 빠진다.
      */
     private OrderResult duplicate(String txId, byte[] body, String bodyHash, Reservation done) {
+        List<String> orderIds = OrderIdSequence.between(done.firstOrderId(), done.lastOrderId());
+        Optional<AssembledOrders> assembled = assembleAgain(txId, body, orderIds.size());
+        String previous = " 이전 거래 ID: " + done.txId();
+        try (OrderStore store = orderStores.open()) {
+            List<Order> saved = findAllSaved(store, orderIds, done.range());
+            if (assembled.isPresent()) {
+                requireSameContent(toOrders(orderIds, assembled.get().orders()), saved, done.range());
+            }
+        } catch (MismatchException e) {
+            return fail(Code.HISTORY_MISMATCH, txId, e.range,
+                    "이력에는 저장이 끝난 XML인데 주문 DB와 맞지 않습니다. " + e.getMessage() + previous);
+        } catch (StoreException e) {
+            return unknown(txId, done.range(), "저장이 끝난 주문인지 확인하지 못했습니다. " + e.getMessage());
+        } catch (RuntimeException e) {
+            LOG.log(Level.SEVERE, txId + " IF-01 저장이 끝난 주문을 확인하다 예상하지 못한 오류가 났습니다.", e);
+            return unknown(txId, done.range(), "예상하지 못한 오류가 났습니다.");
+        }
+
         String message = "이미 저장이 끝난 XML입니다.";
-        recordOrLog(List.of(HistoryEntry.now(txId, Step.RECEIVE, Result.SKIP, null, bodyHash,
-                message + " 이전 거래 ID: " + done.txId())));
-        List<Excluded> excluded = List.of();
-        try {
-            excluded = OrderAssembler.assemble(OrderXmlParser.parse(body)).excluded();
-        } catch (InvalidXmlException e) {
-            // 저장한 뒤 검증 코드가 바뀐 경우다. 저장된 것은 확실하므로 번호는 그대로 알려 준다.
-            LOG.warning(txId + " IF-01 저장이 끝난 XML을 다시 읽지 못했습니다. " + e.getMessage());
+        recordOrLog(List.of(HistoryEntry.now(txId, Step.RECEIVE, Result.SKIP, null, bodyHash, message + previous)));
+        if (assembled.isEmpty()) {
             message += " 제외된 상품이 있었는지는 이전 거래 ID의 VALIDATE 이력에서 확인하세요.";
         }
-        return OrderResult.duplicate(txId, OrderIdSequence.between(done.firstOrderId(), done.lastOrderId()),
-                excluded, done.txId(), message);
+        return OrderResult.duplicate(txId, orderIds,
+                assembled.map(AssembledOrders::excluded).orElse(List.of()), done.txId(), message);
+    }
+
+    /**
+     * 첫 응답을 받지 못해 다시 보낸 쪽은 제외된 상품이 있었는지 모른다. 기존 번호만 주면 모두 저장된 줄 안다.
+     * 본문이 같으면 검증 결과도 같으므로 다시 읽어 알려 준다. 저장한 뒤 검증 코드가 바뀌었으면 빈 값.
+     */
+    private static Optional<AssembledOrders> assembleAgain(String txId, byte[] body, int savedCount) {
+        try {
+            AssembledOrders assembled = OrderAssembler.assemble(OrderXmlParser.parse(body));
+            if (assembled.orders().size() == savedCount) {
+                return Optional.of(assembled);
+            }
+            LOG.warning(txId + " IF-01 저장이 끝난 XML을 다시 검증하니 상품 수가 다릅니다.");
+        } catch (InvalidXmlException e) {
+            LOG.warning(txId + " IF-01 저장이 끝난 XML을 다시 읽지 못했습니다. " + e.getMessage());
+        }
+        return Optional.empty();
     }
 
     /**
@@ -234,24 +262,35 @@ public final class OrderFlow {
 
         List<Order> saved;
         try {
-            saved = store.findByIdRange(orders.getFirst().orderId(), orders.getLast().orderId());
+            saved = findAllSaved(store, orders.stream().map(Order::orderId).toList(), range);
         } catch (StoreException e) {
             // 번호가 이미 있는 것까지만 알고, 이 XML의 주문인지는 확인하지 못했다.
             throw new StoreException(Kind.COMMIT_UNKNOWN, "이미 저장된 주문인지 확인하지 못했습니다. " + e.getMessage());
         }
-        if (saved.size() != orders.size()) {
+        requireSameContent(orders, saved, range);
+        return true;
+    }
+
+    private static List<Order> findAllSaved(OrderStore store, List<String> orderIds, String range)
+            throws StoreException, MismatchException {
+        List<Order> saved = store.findByIdRange(orderIds.getFirst(), orderIds.getLast());
+        if (saved.size() != orderIds.size()) {
             throw new MismatchException(range,
-                    "예약한 번호 " + orders.size() + "개 중 " + saved.size() + "개만 저장되어 있습니다.");
+                    "예약한 번호 " + orderIds.size() + "개 중 " + saved.size() + "개만 저장되어 있습니다.");
         }
+        return saved;
+    }
+
+    private static void requireSameContent(List<Order> expected, List<Order> saved, String range)
+            throws MismatchException {
         Set<String> differentColumns = new TreeSet<>();
-        for (int i = 0; i < orders.size(); i++) {
-            differentColumns.addAll(orders.get(i).content().differentColumns(saved.get(i).content()));
+        for (int i = 0; i < expected.size(); i++) {
+            differentColumns.addAll(expected.get(i).content().differentColumns(saved.get(i).content()));
         }
         if (!differentColumns.isEmpty()) {
             throw new MismatchException(range,
                     "예약한 번호에 내용이 다른 주문이 있습니다. 다른 컬럼: " + String.join(", ", differentColumns));
         }
-        return true;
     }
 
     private static List<Order> toOrders(List<String> orderIds, List<OrderContent> contents) {

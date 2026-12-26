@@ -21,6 +21,7 @@
 | [0017](0017-reject-overlapping-accounting.md) | 처리 중에 온 회계 요청은 기다리게 하지 않고 거절한다 | 승인. 스레드 최솟값만 대체됨 (ADR-0018) |
 | [0018](0018-limit-waiting-orders.md) | 기다리는 주문 요청의 수를 제한한다 | 승인 |
 | [0019](0019-record-file-name-before-upload.md) | 회계 파일명을 올리기 전에 이력에 남긴다 | 승인 |
+| [0020](0020-confirm-saved-orders-before-409.md) | 409로 답하기 전에 주문이 DB에 있는지 확인한다 | 승인 |
 
 ## 작성 규칙
 

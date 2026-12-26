@@ -29,16 +29,16 @@
 | 400 | `INVALID_XML` | XML을 읽을 수 없음 |
 | 400 | `NO_VALID_ITEM` | 저장할 상품이 없음. 응답에 `excluded`도 넣는다 |
 | 400 | `INVALID_PARAMETER` | `force` 값이 잘못됨 |
-| 409 | `DUPLICATE_REQUEST` | 저장이 끝난 같은 XML. 응답에 이전 거래 ID `previousTxId`, 기존 주문 번호 `orderIds`, 저장하지 않은 상품 `excluded`를 넣는다 |
+| 409 | `DUPLICATE_REQUEST` | 저장이 끝난 같은 XML. 주문이 DB에 있는 것까지 확인했다. 응답에 이전 거래 ID `previousTxId`, 기존 주문 번호 `orderIds`, 저장하지 않은 상품 `excluded`를 넣는다 |
 | 413 | `BODY_TOO_LARGE` | 본문이 5MB를 넘음 |
 | 500 | `ORDER_SAVE_FAILED` | DB 오류. 저장된 주문 없음. 같은 XML을 다시 보낸다 |
 | 500 | `ORDER_ID_EXHAUSTED` | 남은 주문 번호가 부족함. 하나도 저장하지 않음 |
 | 500 | `RESULT_UNKNOWN` | 이번이나 이전 시도에서 저장됐는지 알 수 없음. 메시지에 예약한 번호 범위를 넣는다. 같은 XML을 다시 보낸다 |
-| 500 | `HISTORY_MISMATCH` | 이력과 `ORDER_TB`가 맞지 않아 저장하지 않음. 사람이 확인한다 |
+| 500 | `HISTORY_MISMATCH` | 이력과 `ORDER_TB`가 맞지 않아 저장하지 않음. 저장이 끝났다는 주문이 DB에 없는 경우도 포함. 사람이 확인한다 |
 | 503 | `HISTORY_UNAVAILABLE` | 이전 요청을 확인하거나 시작 이력 또는 번호 예약을 남길 수 없어 처리하지 않음. 같은 XML을 다시 보낸다 |
 | 503 | `ORDER_BUSY` | 먼저 온 주문이 밀려 있어 처리하지 않음. 잠시 뒤 같은 XML을 다시 보낸다 |
 
-오류 응답에도 `excluded`, `previousTxId`, `orderIds`는 표에 적힌 경우에만 있다. `excluded`의 `userId`와 `itemId`는 알 수 없으면 `null`이다. 409의 `excluded`는 본문을 다시 검증한 결과다. 저장한 뒤 검증 코드가 바뀌어 본문을 읽을 수 없으면 비워 두고, 메시지로 이력을 확인하라고 알린다. `force`를 두 번 적으면 `INVALID_PARAMETER`다.
+오류 응답에도 `excluded`, `previousTxId`, `orderIds`는 표에 적힌 경우에만 있다. `excluded`의 `userId`와 `itemId`는 알 수 없으면 `null`이다. 409의 `excluded`는 본문을 다시 검증한 결과다. 저장한 뒤 검증 코드가 바뀌어 본문을 읽을 수 없거나 상품 수가 달라졌으면 비워 두고, 메시지로 이력을 확인하라고 알린다. `force`를 두 번 적으면 `INVALID_PARAMETER`다.
 
 **응답 없이 연결이 끊기는 경우**가 있다. 본문을 끝까지 받지 못했거나, 30초 안에 다 보내지 않았거나, 프로그램이 끝나는 중이거나, 앞선 요청이 밀려 30초 넘게 기다린 경우다. 이 요청은 처리하지 않지만 보낸 쪽은 처리된 뒤에 끊긴 것과 구분할 수 없으므로, 똑같이 같은 XML을 다시 보낸다.
 
