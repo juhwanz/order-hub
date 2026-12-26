@@ -3,6 +3,7 @@ package eai;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import eai.config.AppConfig;
+import eai.local.FreePorts;
 import eai.local.LocalFtpServer;
 import eai.local.LocalTables;
 import eai.local.SampleOrders;
@@ -12,7 +13,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -314,14 +314,10 @@ class LocalScenarioTest {
 
     /** 저장소의 로컬 설정에서 포트, DB 위치, 배송 주기, 비밀번호만 바꾼다. 비밀번호는 로그에서 찾을 수 있는 값으로 한다. */
     private void writeConfig() throws IOException {
-        int ftpPort;
-        try (ServerSocket free = new ServerSocket(0); ServerSocket freeForFtp = new ServerSocket(0)) {
-            port = free.getLocalPort();
-            ftpPort = freeForFtp.getLocalPort();
-        }
+        port = FreePorts.next();
         String text = Files.readString(Path.of("config/local.properties"))
                 .replace("server.port=8080", "server.port=" + port)
-                .replace("ftp.port=2121", "ftp.port=" + ftpPort)
+                .replace("ftp.port=2121", "ftp.port=" + FreePorts.next())
                 .replace("shipment.interval.seconds=300", "shipment.interval.seconds=1")
                 .replace("password=local", "password=local-secret")
                 .replace("jdbc:h2:file:./data", "jdbc:h2:file:" + dir.toAbsolutePath() + "/data");

@@ -6,6 +6,7 @@ import eai.history.H2HistoryStore;
 import eai.history.HistoryEntry;
 import eai.history.HistoryEntry.Result;
 import eai.history.HistoryEntry.Step;
+import eai.local.FreePorts;
 import eai.local.LocalFtpServer;
 import eai.local.LocalTables;
 import org.junit.jupiter.api.Test;
@@ -274,15 +275,10 @@ class MainTest {
 
     /** 실제 로컬 설정에서 포트와 DB 위치만 바꾼다. 실행 중인 로컬 프로그램이나 그 데이터와 섞이지 않게 한다. */
     private int writeLocalConfig() throws IOException {
-        int port;
-        int ftpPort;
-        try (ServerSocket free = new ServerSocket(0); ServerSocket freeForFtp = new ServerSocket(0)) {
-            port = free.getLocalPort();
-            ftpPort = freeForFtp.getLocalPort();
-        }
+        int port = FreePorts.next();
         String config = Files.readString(Path.of("config/local.properties"))
                 .replace("server.port=8080", "server.port=" + port)
-                .replace("ftp.port=2121", "ftp.port=" + ftpPort)
+                .replace("ftp.port=2121", "ftp.port=" + FreePorts.next())
                 .replace("jdbc:h2:file:./data", "jdbc:h2:file:" + dir.toAbsolutePath() + "/data");
         Files.createDirectories(dir.resolve("config"));
         Files.writeString(dir.resolve("config/local.properties"), config);
