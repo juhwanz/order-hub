@@ -2,7 +2,7 @@
 
 쇼핑몰 주문을 받아 주문 DB, 회계 FTP, 운송 DB로 전달하는 EAI 방식의 주문 연계 프로그램이다. 시스템끼리 직접 연결하지 않고 이 프로그램이 허브 역할을 한다. 프레임워크 없이 순수 Java로 만든다.
 
-> 현재 상태: 주문 저장(IF-01), 회계 전달(IF-02), 배송 전달(IF-03), 이력 조회 API까지 구현. 로컬 전체 실행 확인과 제공 환경 연결이 남았다. 진행 상황은 [docs/plan.md](docs/plan.md)에 있다.
+> 현재 상태: 주문 저장(IF-01), 회계 전달(IF-02), 배송 전달(IF-03), 이력 조회 API까지 구현하고 로컬 전체 실행을 확인했다. 제공 환경 연결이 남았다. 진행 상황은 [docs/plan.md](docs/plan.md)에 있다.
 
 ## 하는 일
 
@@ -37,7 +37,7 @@ export JAVA_HOME=$(/usr/libexec/java_home -v 21)
 java -Xmx512m -XX:+ExitOnOutOfMemoryError -jar build/libs/order-hub.jar   # 로컬 설정으로 실행
 ```
 
-`runLocal`을 실행한 채 다른 터미널에서 가짜 주문을 보낸다. `-d`는 줄바꿈을 없애므로 `--data-binary`를 쓴다.
+`runLocal`을 실행한 채 다른 터미널에서 가짜 주문을 보낸다. 이 파일은 로컬에서만 쓴다. 제공 환경에는 보내지 않는다. `-d`는 줄바꿈을 없애므로 `--data-binary`를 쓴다.
 
 ```bash
 curl --data-binary @data/local/sample-orders.xml http://127.0.0.1:8080/orders

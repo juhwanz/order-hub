@@ -37,6 +37,8 @@ H2가 제공 DB를 충분히 흉내 내는지 먼저 확인한다. 다르면 4�
 - [x] 다른 세션이 행을 잠그면 응답 제한 시간 뒤에 끝난다. 다음 실행에서 뒤의 주문을 전달하고, 잠금이 풀리면 밀린 주문도 배송 1건으로 전달한다
 - [x] 끊긴 세션은 `CONNECTION`으로 본다
 - [x] 한글(`똠`, `뷁` 포함)이 깨지지 않고, `CREATE_TIME`과 `CREATE_DATE`가 채워진다
+- [x] 회계 파일의 7개 컬럼이 `CREATE_TIME`까지 DB와 같다. 주문이 없으면 파일을 만들지 않는다 (2026-12-26에 추가로 확인)
+- [x] 저장, 배송, 회계를 이어서 실행하면 63건씩이고, 다른 지원자 키의 주문은 바뀌거나 파일에 들어가지 않는다 (2026-12-26에 추가로 확인)
 
 ## 테스트 데이터
 
@@ -181,9 +183,14 @@ H2가 제공 DB를 충분히 흉내 내는지 먼저 확인한다. 다르면 4�
 - [x] 모든 주문의 `STATUS`가 `SHIPPED`다
 - [x] 강제로 끝낼 때마다 주문은 0건이거나 63건이고, 배송 없이 `SHIPPED`인 주문이 없다
 
+실제 샘플은 저장소에 넣을 수 없어 수동으로 확인했다(2026-12-26). 가짜 샘플 63건과 실제 샘플 63건이 든 로컬 DB를 복사해 JAR로 실행하고, 배송 도중 강제로 끝냈다가 다시 켠 뒤 테스트용 FTP로 회계 파일을 올렸다.
+
+- [x] 주문, 배송, 회계 파일이 126건씩이고 내용이 같으며 모두 `SHIPPED`다. 실제 샘플만 한 번 보내는 제공 환경에서는 63건이어야 한다
+- [x] 로그와 이력에 주문자의 이름과 주소가 없다
+
 ## 제공 환경 연결 전 점검
 
-- [ ] 1~3단계를 모두 통과했다
+- [x] 1~3단계를 모두 통과했다
 - [ ] 내 지원자 키의 주문과 배송이 0건이다 (조회만)
 - [ ] 회계 파일명에 내 한글 이름이 들어간다
 - [ ] 배송 주기와 접속 정보 설정이 맞다
@@ -193,17 +200,46 @@ H2가 제공 DB를 충분히 흉내 내는지 먼저 확인한다. 다르면 4�
 
 **쓰기를 시작하기로 정하기 전에는 `--profile=provided`로 실행하지 않는다.** 읽기 전용이 아니다. 켜자마자 스케줄러가 돌아, 내 지원자 키로 `RECEIVED`인 주문이 있으면 배송을 저장하고 `STATUS`를 바꾼다.
 
-1. 프로그램을 켜지 않고 DB 도구에서 `SELECT`로만 접속, 문자 집합, 내 주문과 배송 건수를 확인한다.
-2. 실제 샘플을 **한 번** 보내고 저장 건수를 확인한다. 시험용 데이터는 지울 수 없으므로 따로 넣지 않는다.
-3. 배송이 전달된 것을 확인한 뒤 회계 파일을 한 번 요청한다.
-4. 주문, 배송 건수와 FTP 파일을 확인한다. `CREATE_TIME`과 `CREATE_DATE`가 채워졌는지도 본다.
+**보낼 파일을 확인한다.** 이름이 같은 파일이 두 개 있고 저장 건수도 63건으로 같아, 잘못 보내도 건수로는 알 수 없다.
 
-```sql
-SELECT COUNT(*) FROM ORDER_TB
-WHERE APPLICANT_KEY = '내 키' AND CREATE_TIME >= TRUNC(SYSDATE);
+| 파일 | 내용 | 제공 환경에 |
+| --- | --- | --- |
+| `secrets/sample-orders.xml` | 실제 샘플 | **이것만 보낸다** |
+| `data/local/sample-orders.xml` | 가짜 샘플 (README의 예시 명령이 쓰는 파일) | 절대 보내지 않는다 |
 
-SELECT COUNT(*) FROM SHIPMENT_TB
-WHERE APPLICANT_KEY = '내 키' AND CREATE_DATE >= TRUNC(SYSDATE);
-```
+1. 프로그램을 켜지 않고 DB 도구에서 `SELECT`로만 접속, 문자 집합, 내 주문과 배송 건수를 확인한다. 전에 넣은 데이터도 보이도록 **날짜 조건을 넣지 않는다.** 0건이 아니면 켜지 않는다.
+
+   ```sql
+   SELECT COUNT(*) FROM ORDER_TB WHERE APPLICANT_KEY = '내 키';
+   SELECT COUNT(*) FROM SHIPMENT_TB WHERE APPLICANT_KEY = '내 키';
+   ```
+
+2. 로컬에서 켜 둔 프로그램을 끝내고, 저장소 폴더에서 제공 환경으로 실행한다. 로그에 `프로필: provided`가 나오는지 본다.
+
+   ```bash
+   java -Xmx512m -XX:+ExitOnOutOfMemoryError -jar build/libs/order-hub.jar --profile=provided
+   ```
+
+3. 다른 터미널에서 실제 샘플을 **한 번** 보낸다. 시험용 데이터는 지울 수 없으므로 따로 넣지 않는다. 201과 `savedCount` 63, `A001`~`A063`이 나와야 한다. 응답을 못 받았거나 `RESULT_UNKNOWN`이면 같은 명령을 그대로 다시 실행한다. `force=true`는 붙이지 않는다.
+
+   ```bash
+   curl --data-binary @secrets/sample-orders.xml http://127.0.0.1:8080/orders
+   ```
+
+4. 배송이 전달된 것을 확인한 뒤(기본 주기 5분) 회계 파일을 한 번 요청한다. 201과 `orderCount` 63이 나와야 한다.
+
+   ```bash
+   curl -X POST http://127.0.0.1:8080/accounting-files
+   ```
+
+5. 1번의 조회를 다시 해 주문과 배송이 63건씩인지 보고, FTP 파일을 확인한다. `CREATE_TIME`과 `CREATE_DATE`가 채워졌는지는 날짜 조건을 넣어 본다.
+
+   ```sql
+   SELECT COUNT(*) FROM ORDER_TB
+   WHERE APPLICANT_KEY = '내 키' AND CREATE_TIME >= TRUNC(SYSDATE);
+
+   SELECT COUNT(*) FROM SHIPMENT_TB
+   WHERE APPLICANT_KEY = '내 키' AND CREATE_DATE >= TRUNC(SYSDATE);
+   ```
 
 시연 때 같은 샘플을 다시 보내면 409가 나온다. 시연용으로 내용이 다른 작은 XML을 미리 준비한다.
