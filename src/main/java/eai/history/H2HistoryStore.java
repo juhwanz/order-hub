@@ -77,11 +77,19 @@ public final class H2HistoryStore implements HistoryStore, AutoCloseable {
             + "WHERE RESULT = ? AND CREATED_AT >= ? AND CREATED_AT < ? ORDER BY HISTORY_ID";
 
     // 자기 결과를 남겼거나, 다른 요청이 같은 번호로 저장을 끝낸 예약은 뺀다.
-    private static final String FIND_INTERRUPTED = SELECT + """
+    private static final String FIND_INTERRUPTED_RESERVATIONS = SELECT + """
             V WHERE V.STEP = 'RESERVE_ID' AND NOT EXISTS (
                 SELECT 1 FROM INTERFACE_HISTORY S
                 WHERE S.REF_VALUE = V.REF_VALUE AND S.STEP = 'SAVE_ORDER' AND S.ORDER_ID IS NULL
                   AND (S.TX_ID = V.TX_ID OR S.RESULT = 'SUCCESS')
+            ) ORDER BY V.HISTORY_ID
+            """;
+
+    // 재시도마다 파일명이 다르므로 거래 ID와 파일명을 함께 본다.
+    private static final String FIND_INTERRUPTED_UPLOADS = SELECT + """
+            V WHERE V.STEP = 'CREATE_FILE' AND V.RESULT = 'SUCCESS' AND V.REF_VALUE IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM INTERFACE_HISTORY S
+                WHERE S.TX_ID = V.TX_ID AND S.STEP = 'UPLOAD_FTP' AND S.REF_VALUE = V.REF_VALUE
             ) ORDER BY V.HISTORY_ID
             """;
 
@@ -162,9 +170,22 @@ public final class H2HistoryStore implements HistoryStore, AutoCloseable {
      */
     public int recordInterruptedReservations() throws HistoryException {
         List<HistoryEntry> unknown = new ArrayList<>();
-        for (HistoryEntry reserved : find(FIND_INTERRUPTED)) {
+        for (HistoryEntry reserved : find(FIND_INTERRUPTED_RESERVATIONS)) {
             unknown.add(HistoryEntry.now(reserved.txId(), Step.SAVE_ORDER, Result.UNKNOWN, null, reserved.refValue(),
                     "번호를 예약한 뒤 결과를 남기지 못했습니다. 같은 XML을 다시 보내면 이어서 처리합니다."));
+        }
+        if (!unknown.isEmpty()) {
+            recordAll(unknown);
+        }
+        return unknown.size();
+    }
+
+    /** 회계 파일을 올리다 결과를 남기지 못하고 멈춘 시도를 UNKNOWN으로 남기고 그 수를 돌려준다. 역시 요청을 받기 전에 부른다. */
+    public int recordInterruptedUploads() throws HistoryException {
+        List<HistoryEntry> unknown = new ArrayList<>();
+        for (HistoryEntry created : find(FIND_INTERRUPTED_UPLOADS)) {
+            unknown.add(HistoryEntry.now(created.txId(), Step.UPLOAD_FTP, Result.UNKNOWN, null, created.refValue(),
+                    "파일을 올린 결과를 남기지 못했습니다. FTP에 이 파일이 있는지 확인하세요. " + created.message()));
         }
         if (!unknown.isEmpty()) {
             recordAll(unknown);

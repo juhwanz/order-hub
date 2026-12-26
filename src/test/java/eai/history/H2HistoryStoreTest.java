@@ -239,6 +239,34 @@ class H2HistoryStoreTest {
         assertEquals("A005~A006", unknown.getFirst().refValue());
     }
 
+    @Test
+    void 결과_없이_멈춘_업로드만_파일명과_함께_UNKNOWN으로_한_번_남긴다() throws Exception {
+        for (Result result : List.of(Result.SUCCESS, Result.FAIL, Result.UNKNOWN)) {
+            createFile(result.name(), "끝남.csv");
+            store.record(HistoryEntry.now(result.name(), Step.UPLOAD_FTP, result, null, "끝남.csv", null));
+        }
+        // 첫 시도는 실패로 끝났고, 새 이름으로 다시 올리다 멈췄다.
+        createFile("멈춤", "첫째.csv");
+        store.record(HistoryEntry.now("멈춤", Step.UPLOAD_FTP, Result.FAIL, null, "첫째.csv", null));
+        createFile("멈춤", "둘째.csv");
+        // 파일명을 남기지 않던 때의 기록이다. 어떤 파일인지 알 수 없다.
+        createFile("옛 기록", null);
+        store.record(HistoryEntry.now("주문 없음", Step.CREATE_FILE, Result.SKIP, null, null, null));
+
+        assertEquals(1, store.recordInterruptedUploads());
+        assertEquals(0, store.recordInterruptedUploads());
+
+        HistoryEntry unknown = store.findByResult(Result.UNKNOWN, LocalDate.now(ZoneId.of("Asia/Seoul"))).getLast();
+        assertEquals("멈춤", unknown.txId());
+        assertEquals(Step.UPLOAD_FTP, unknown.step());
+        assertEquals("둘째.csv", unknown.refValue());
+        assertTrue(unknown.message().contains("123바이트"), unknown.message());
+    }
+
+    private void createFile(String txId, String fileName) throws HistoryException {
+        store.record(HistoryEntry.now(txId, Step.CREATE_FILE, Result.SUCCESS, null, fileName, "123바이트"));
+    }
+
     private void assertReservation(String first, String last, boolean finished, String txId) throws HistoryException {
         assertEquals(Optional.of(new Reservation(first, last, finished, txId)), store.findLastReservation(HASH));
     }

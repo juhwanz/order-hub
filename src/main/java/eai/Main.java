@@ -80,6 +80,11 @@ public final class Main {
                 log().warning("지난 실행에서 저장 결과를 남기지 못한 주문 요청이 " + interrupted
                         + "건 있습니다. 이력에서 UNKNOWN을 확인하세요.");
             }
+            int uploads = history.recordInterruptedUploads();
+            if (uploads > 0) {
+                log().warning("지난 실행에서 올린 결과를 남기지 못한 회계 파일이 " + uploads
+                        + "건 있습니다. 이력에서 UNKNOWN을 확인하세요.");
+            }
             String applicantKey = config.applicant().key();
             StoreFactory<OrderStore> orderStores =
                     () -> JdbcOrderStore.open(config.orderDb(), config.timeouts(), applicantKey);

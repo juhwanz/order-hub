@@ -31,6 +31,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
@@ -162,6 +163,13 @@ class LocalScenarioTest {
             // 올라갔는지 모르는 파일은 성공으로 남지 않아, 회계팀이 이력에서 구분할 수 있다.
             assertEquals(1, countSuccess("CREATE_FILE"));
             assertEquals(0, countSuccess("UPLOAD_FTP"));
+            // 어떤 파일이 남았을 수 있는지 이력에서 찾을 수 있다.
+            List<String> unknown = items("UNKNOWN").filter(item -> item.get("step").textValue().equals("UPLOAD_FTP"))
+                    .map(item -> item.get("refValue").textValue()).toList();
+            assertEquals(1, unknown.size());
+            if (uploaded) {
+                assertEquals(ftp.files().keySet(), Set.copyOf(unknown));
+            }
             HttpResponse<String> retried = requestAccountingFile().get(30, TimeUnit.SECONDS);
             assertEquals(201, retried.statusCode(), retried.body());
             stop();

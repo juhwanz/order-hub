@@ -5,7 +5,7 @@ import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 
 /**
- * 이력 한 줄. 이름, 주소, 비밀번호는 넣지 않는다.
+ * 이력 한 줄. 이름, 주소, 비밀번호는 넣지 않는다. 회계 파일명에 든 지원자 이름만 예외다.
  * orderId는 요청 전체에 대한 기록이면 null이다. refValue와 message도 없으면 null이다.
  */
 public record HistoryEntry(

@@ -100,7 +100,6 @@ public final class AccountingFlow {
             record(List.of(HistoryEntry.now(txId, Step.CREATE_FILE, Result.SKIP, null, null, "주문이 없습니다.")));
             return AccountingResult.noOrder(txId);
         }
-        record(List.of(HistoryEntry.now(txId, Step.CREATE_FILE, Result.SUCCESS, null, null, null)));
         return upload(txId, orders, csv);
     }
 
@@ -115,6 +114,9 @@ public final class AccountingFlow {
                         "프로그램을 종료하는 중이라 더 올리지 않았습니다. 다시 켠 뒤 요청하세요.");
             }
             String fileName = "주문목록_" + applicantName + "_" + FILE_TIME.format(LocalDateTime.now(SEOUL)) + ".csv";
+            // 올리다 죽으면 이 기록으로만 어떤 파일이 FTP에 남았을 수 있는지 안다.
+            record(List.of(HistoryEntry.now(
+                    txId, Step.CREATE_FILE, Result.SUCCESS, null, fileName, "크기: " + csv.length + "바이트")));
             try {
                 sender.send(fileName, csv);
                 record(uploadedEntries(txId, fileName, orders));

@@ -7,6 +7,7 @@ import eai.flow.FileSendException.Kind;
 import eai.history.H2HistoryStore;
 import eai.history.HistoryEntry;
 import eai.history.HistoryEntry.Result;
+import eai.history.HistoryEntry.Step;
 import eai.history.HistoryException;
 import eai.history.WrappedHistory;
 import eai.local.LocalTables;
@@ -156,6 +157,30 @@ class AccountingFlowTest {
         assertEquals(List.of("CREATE_FILE/FAIL"), requestSteps());
     }
 
+    /** 올리다 죽으면 이 기록으로만 어떤 파일이 FTP에 남았을 수 있는지 안다. */
+    @Test
+    void 시도할_때마다_올리기_전에_파일명과_크기를_남긴다() throws Exception {
+        saveOrders(KEY, "A001");
+        List<String> names = new ArrayList<>();
+        flow((fileName, content) -> {
+            names.add(fileName);
+            try {
+                HistoryEntry created = today(Result.SUCCESS).getLast();
+                assertEquals(Step.CREATE_FILE, created.step());
+                assertEquals(fileName, created.refValue());
+                assertTrue(created.message().contains(content.length + "바이트"), created.message());
+            } catch (HistoryException e) {
+                throw new IllegalStateException(e);
+            }
+            if (names.size() == 1) {
+                throw failure(Kind.NOT_COMPLETED);
+            }
+        }).send();
+
+        assertEquals(2, names.size());
+        assertEquals(List.of(), today(Result.UNKNOWN));
+    }
+
     // 재시도
 
     @Test
@@ -168,7 +193,8 @@ class AccountingFlowTest {
         assertEquals(Code.SENT, result.code());
         assertEquals(2, new HashSet<>(sender.names).size());
         assertEquals(sender.names.getLast(), result.fileName());
-        assertEquals(List.of("CREATE_FILE/SUCCESS", "UPLOAD_FTP/FAIL", "UPLOAD_FTP/SUCCESS"), requestSteps());
+        assertEquals(List.of("CREATE_FILE/SUCCESS", "UPLOAD_FTP/FAIL",
+                "CREATE_FILE/SUCCESS", "UPLOAD_FTP/SUCCESS"), requestSteps());
         assertEquals(sender.names.getFirst(), today(Result.FAIL).getFirst().refValue());
         assertEquals(1, history.findByOrderId("A001").size());
     }

@@ -20,6 +20,7 @@
 | [0016](0016-reject-doubtful-body.md) | 온전한지 의심스러운 본문은 전체를 거부한다 | 승인 |
 | [0017](0017-reject-overlapping-accounting.md) | 처리 중에 온 회계 요청은 기다리게 하지 않고 거절한다 | 승인. 스레드 최솟값만 대체됨 (ADR-0018) |
 | [0018](0018-limit-waiting-orders.md) | 기다리는 주문 요청의 수를 제한한다 | 승인 |
+| [0019](0019-record-file-name-before-upload.md) | 회계 파일명을 올리기 전에 이력에 남긴다 | 승인 |
 
 ## 작성 규칙
 
