@@ -6,6 +6,7 @@ import eai.flow.FileSendException;
 import eai.flow.FileSendException.Kind;
 import org.apache.commons.net.ftp.FTP;
 import org.apache.commons.net.ftp.FTPClient;
+import org.apache.commons.net.ftp.FTPCmd;
 import org.apache.commons.net.ftp.FTPFile;
 import org.apache.commons.net.ftp.FTPReply;
 import org.apache.commons.net.ftp.parser.DefaultFTPFileEntryParserFactory;
@@ -30,14 +31,24 @@ public final class FtpAccountingFileSender implements AccountingFileSender {
         DONE, REFUSED, NONE
     }
 
-    /** 막힌 쓰기는 데이터 소켓을 닫아야만 풀린다. FTPClient는 그 소켓을 내주지 않아 열릴 때 기억해 둔다. */
-    private static final class UploadClient extends FTPClient {
-        private volatile Socket dataSocket;
+    /**
+     * 막힌 쓰기는 데이터 소켓을 닫아야만 풀린다. FTPClient는 그 소켓을 내주지 않아 열릴 때 기억해 둔다.
+     * 목록 조회도 데이터 소켓을 새로 연다. 그것까지 기억하면 업로드가 막 끝난 순간에 목록 조회를 끊을 수 있다.
+     */
+    static final class UploadClient extends FTPClient {
+        private volatile Socket uploadSocket;
 
         @Override
         protected Socket _openDataConnection_(String command, String argument) throws IOException {
-            dataSocket = super._openDataConnection_(command, argument);
-            return dataSocket;
+            Socket socket = super._openDataConnection_(command, argument);
+            if (command.equals(FTPCmd.STOR.getCommand())) {
+                uploadSocket = socket;
+            }
+            return socket;
+        }
+
+        Socket uploadSocket() {
+            return uploadSocket;
         }
     }
 
@@ -105,7 +116,7 @@ public final class FtpAccountingFileSender implements AccountingFileSender {
         int before = -1;
         try {
             while (!finished.await(timeouts.response().toMillis(), TimeUnit.MILLISECONDS)) {
-                Socket socket = client.dataSocket;
+                Socket socket = client.uploadSocket();
                 int left = data.available();
                 if (socket != null && left == before) {
                     LOG.warning("회계 FTP가 데이터를 받지 않아 연결을 끊습니다.");

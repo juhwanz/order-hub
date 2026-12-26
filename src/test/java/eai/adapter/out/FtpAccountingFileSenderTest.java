@@ -10,10 +10,12 @@ import org.junit.jupiter.api.Test;
 import org.mockftpserver.core.command.CommandHandler;
 import org.mockftpserver.core.session.Session;
 
+import java.io.ByteArrayInputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -27,7 +29,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -182,6 +186,28 @@ class FtpAccountingFileSenderTest {
         }
 
         assertEquals(1, lists.get());
+    }
+
+    /** 감시 스레드가 업로드가 막 끝난 순간에 깨어나면, 이어서 연 목록 조회 연결을 끊을 수 있다. */
+    @Test
+    void 끊을_대상으로_업로드_연결만_기억하고_목록_조회_연결은_기억하지_않는다() throws Exception {
+        FtpAccountingFileSender.UploadClient client = new FtpAccountingFileSender.UploadClient();
+        try {
+            client.connect("127.0.0.1", server.port());
+            client.enterLocalPassiveMode();
+            assertTrue(client.login("tester", "test-password") && client.changeWorkingDirectory("/upload"));
+            client.listFiles();
+            assertNull(client.uploadSocket());
+
+            assertTrue(client.storeFile("a.csv", new ByteArrayInputStream(CONTENT)));
+            Socket upload = client.uploadSocket();
+            assertNotNull(upload);
+
+            assertEquals(1, client.listFiles().length);
+            assertSame(upload, client.uploadSocket());
+        } finally {
+            client.disconnect();
+        }
     }
 
     @Test
