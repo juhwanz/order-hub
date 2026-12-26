@@ -38,6 +38,8 @@ class FtpAccountingFileSenderTest {
     private static final String FILE = "주문목록_홍길동_20260101_090000000.csv";
     private static final byte[] CONTENT = "A001,똠방각하\r\n".getBytes(StandardCharsets.UTF_8);
     private static final int TRANSFER_DONE = 226;
+    /** 소켓 버퍼에 다 들어가지 않아, 서버가 받지 않으면 보내다 멈추는 크기. */
+    private static final byte[] LARGE = new byte[20 * 1024 * 1024];
 
     private LocalFtpServer server;
 
@@ -153,6 +155,54 @@ class FtpAccountingFileSenderTest {
         server.intercept("STOR", real -> receiveWithoutSaving(451));
 
         assertFailure(Kind.NOT_COMPLETED, sender());
+    }
+
+    /** 소켓 쓰기에는 시간 제한이 없다. 끊지 않으면 이후 회계 요청이 다시 켤 때까지 모두 거절된다. */
+    @Test
+    void 서버가_데이터를_받다_멈추면_시간_제한_뒤에_끊고_목록을_확인한다() throws Exception {
+        CountDownLatch checked = new CountDownLatch(1);
+        AtomicInteger lists = new AtomicInteger();
+        server.intercept("STOR", real -> (command, session) -> {
+            session.sendReply(150, "ok");
+            session.openDataConnection();
+            checked.await(30, TimeUnit.SECONDS);
+        });
+        server.intercept("LIST", real -> (command, session) -> {
+            lists.incrementAndGet();
+            real.handleCommand(command, session);
+        });
+
+        try {
+            FileSendException error = assertTimeoutPreemptively(Duration.ofSeconds(10),
+                    () -> assertThrows(FileSendException.class, () -> sender().send(FILE, LARGE)));
+            // 끝까지 보내지 못했으므로 온전한 파일이 될 수 없다.
+            assertEquals(Kind.NOT_COMPLETED, error.kind(), error.getMessage());
+        } finally {
+            checked.countDown();
+        }
+
+        assertEquals(1, lists.get());
+    }
+
+    @Test
+    void 느려도_계속_받는_서버라면_시간_제한을_넘겨도_끊지_않는다() throws Exception {
+        AtomicInteger received = new AtomicInteger();
+        server.intercept("STOR", real -> (command, session) -> {
+            session.sendReply(150, "ok");
+            session.openDataConnection();
+            while (received.get() < LARGE.length) {
+                received.addAndGet(session.readData(Math.min(LARGE.length / 10, LARGE.length - received.get())).length);
+                Thread.sleep(400);
+            }
+            session.closeDataConnection();
+            session.sendReply(TRANSFER_DONE, "done");
+        });
+
+        // 이 서버는 파일을 만들지 않는다. 다 받았다는 답까지 읽었으면 끊지 않은 것이다.
+        FileSendException error = assertThrows(FileSendException.class, () -> sender().send(FILE, LARGE));
+
+        assertEquals(Kind.UNKNOWN, error.kind(), error.getMessage());
+        assertEquals(LARGE.length, received.get());
     }
 
     /** 목록의 이름이 다르게 보이거나, 받는 쪽이 바로 가져갔을 수 있다. */

@@ -13,8 +13,11 @@ import org.apache.commons.net.ftp.parser.ParserInitializationException;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.net.Socket;
 import java.time.Duration;
 import java.util.OptionalLong;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
 
 /** 회계 FTP에 파일을 올린다. 응답이 아니라 목록에 있는 크기로 결과를 정한다. */
@@ -25,6 +28,17 @@ public final class FtpAccountingFileSender implements AccountingFileSender {
     /** 파일을 보낸 뒤 서버가 한 답. */
     private enum Reply {
         DONE, REFUSED, NONE
+    }
+
+    /** 막힌 쓰기는 데이터 소켓을 닫아야만 풀린다. FTPClient는 그 소켓을 내주지 않아 열릴 때 기억해 둔다. */
+    private static final class UploadClient extends FTPClient {
+        private volatile Socket dataSocket;
+
+        @Override
+        protected Socket _openDataConnection_(String command, String argument) throws IOException {
+            dataSocket = super._openDataConnection_(command, argument);
+            return dataSocket;
+        }
     }
 
     private final AppConfig.Ftp ftp;
@@ -40,12 +54,12 @@ public final class FtpAccountingFileSender implements AccountingFileSender {
         ByteArrayInputStream data = new ByteArrayInputStream(content);
         Reply reply = Reply.NONE;
         OptionalLong size;
-        FTPClient client = new FTPClient();
+        UploadClient client = new UploadClient();
         try {
             openDirectory(client);
             // 전송을 시작한 뒤에는 오류가 나도 올라갔을 수 있다. 반드시 목록으로 확인한다.
             try {
-                reply = client.storeFile(fileName, data) ? Reply.DONE : Reply.REFUSED;
+                reply = store(client, fileName, data) ? Reply.DONE : Reply.REFUSED;
                 size = findSize(client, fileName);
             } catch (IOException e) {
                 LOG.warning("회계 FTP 연결에 문제가 생겨 새로 연결해 확인합니다. " + describe(client, e));
@@ -73,6 +87,38 @@ public final class FtpAccountingFileSender implements AccountingFileSender {
         throw new FileSendException(surelyNotCompleted ? Kind.NOT_COMPLETED : Kind.UNKNOWN, size.isPresent()
                 ? "올린 파일의 크기가 다릅니다. 보낸 크기: " + content.length + ", 목록의 크기: " + size.getAsLong()
                 : "올린 파일이 목록에 없습니다.");
+    }
+
+    /** 소켓 쓰기에는 시간 제한이 없어, 서버가 받지 않으면 끝나지 않는다. 다른 스레드가 지켜보다 멈추면 끊는다. */
+    private boolean store(UploadClient client, String fileName, ByteArrayInputStream data) throws IOException {
+        CountDownLatch finished = new CountDownLatch(1);
+        Thread.ofVirtual().start(() -> disconnectIfStalled(client, data, finished));
+        try {
+            return client.storeFile(fileName, data);
+        } finally {
+            finished.countDown();
+        }
+    }
+
+    /** 응답 제한 시간마다 남은 양을 본다. 줄지 않았으면 멈춘 것이다. 느려도 줄고 있으면 끊지 않는다. */
+    private void disconnectIfStalled(UploadClient client, ByteArrayInputStream data, CountDownLatch finished) {
+        int before = -1;
+        try {
+            while (!finished.await(timeouts.response().toMillis(), TimeUnit.MILLISECONDS)) {
+                Socket socket = client.dataSocket;
+                int left = data.available();
+                if (socket != null && left == before) {
+                    LOG.warning("회계 FTP가 데이터를 받지 않아 연결을 끊습니다.");
+                    socket.close();
+                    return;
+                }
+                before = socket == null ? -1 : left;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (IOException e) {
+            LOG.warning("회계 FTP 데이터 연결을 닫지 못했습니다. " + describe(client, e));
+        }
     }
 
     /** 여기서 실패하면 아직 아무것도 보내지 않았다. */
