@@ -42,10 +42,10 @@ public final class ShipmentFlow {
     /** 종료를 요청하는 스레드와 배송을 전달하는 스레드가 다르다. */
     private volatile boolean stopRequested;
     /**
-     * 처리하다 실행이 끝나 버린 주문. 다음 실행에서 맨 뒤로 보낸다.
+     * 처리하다 실행이 끝나 버린 주문. 다음 실행에서 맨 뒤로 보낸다. 가장 최근에 실패한 주문이 마지막이다.
      * 그러지 않으면 행이 잠긴 주문 하나가 매번 시간을 넘겨 뒤의 주문이 계속 밀린다.
      */
-    private final Set<String> postponed = new HashSet<>();
+    private final List<String> postponed = new ArrayList<>();
     /** 아직 전달하지 못한 주문에 이미 남긴 이력. 계속 실패하는 주문이 실행할 때마다 같은 이력을 쌓지 않게 한다. */
     private final Set<HistoryEntry> recorded = new HashSet<>();
 
@@ -91,8 +91,8 @@ public final class ShipmentFlow {
         postponed.retainAll(receivedIds);
         recorded.removeIf(entry -> !receivedIds.contains(entry.orderId()));
         List<Order> sorted = new ArrayList<>(received);
-        // false가 true보다 앞이고, 같은 값끼리는 원래 순서가 유지된다.
-        sorted.sort(Comparator.comparing(order -> postponed.contains(order.orderId())));
+        // 미뤄지지 않은 주문은 모두 -1이라 맨 앞에 오고, 원래 순서가 유지된다.
+        sorted.sort(Comparator.comparingInt(order -> postponed.indexOf(order.orderId())));
         return sorted;
     }
 
@@ -108,6 +108,8 @@ public final class ShipmentFlow {
                     delivered++;
                 }
                 if (outcome == Outcome.FAILED_AND_STOP) {
+                    // 이미 미뤄진 주문이 또 실패했으면 다른 미뤄진 주문보다도 뒤로 보낸다.
+                    postponed.remove(order.orderId());
                     postponed.add(order.orderId());
                     break;
                 }

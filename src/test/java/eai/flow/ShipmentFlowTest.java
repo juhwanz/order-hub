@@ -305,6 +305,31 @@ class ShipmentFlowTest {
         assertEquals(4, shipments(KEY).size());
     }
 
+    /** 이미 미뤄진 주문이 또 실패하면 다시 맨 뒤로 가야 한다. 그러지 않으면 먼저 풀린 주문이 그 뒤에서 계속 밀린다. */
+    @Test
+    void 잠긴_주문_둘_중_뒤의_것만_풀려도_그_주문을_전달한다() throws Exception {
+        saveOrders("A001", "A002");
+        Set<String> locked = new HashSet<>(Set.of("A001", "A002"));
+        ShipmentFlow sameProgram = new ShipmentFlow(ShipmentFlowTest::openOrders,
+                () -> new WrappedShipments(openShipments()) {
+                    @Override
+                    public InsertResult insert(Shipment shipment) throws StoreException {
+                        if (locked.contains(shipment.orderId())) {
+                            throw new StoreException(Kind.CONNECTION, "만든 시간 초과");
+                        }
+                        return super.insert(shipment);
+                    }
+                }, history);
+        sameProgram.deliver();
+        sameProgram.deliver();
+
+        locked.remove("A002");
+        sameProgram.deliver();
+        sameProgram.deliver();
+
+        assertEquals(List.of("A001 RECEIVED", "A002 SHIPPED"), statuses(KEY));
+    }
+
     @Test
     void 계속_실패하는_주문의_같은_이력은_하루에_한_번만_남긴다() throws Exception {
         saveOrders("A001");
