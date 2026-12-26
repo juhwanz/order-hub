@@ -31,6 +31,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -49,6 +50,9 @@ public final class HttpApi {
     private static final String BODY_TIME_LIMIT = "sun.net.httpserver.maxReqTime";
     private static final String BODY_SECONDS = "30";
 
+    /** 회계 요청 하나와 이력 조회 하나가 쓸 스레드. 주문이 아무리 겹쳐도 남겨 둔다. */
+    private static final int THREADS_FOR_OTHERS = 2;
+
     private static final Pattern ORDER_HISTORY = Pattern.compile("/orders/([^/]+)/history");
     private static final int DATE_LENGTH = "yyyy-MM-dd".length();
     private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
@@ -58,14 +62,17 @@ public final class HttpApi {
 
     private final HttpServer server;
     private final ExecutorService threads;
+    /** 주문은 한 줄로 기다린다. 막지 않으면 주문 DB가 멈춘 동안 모든 스레드를 차지해 이력도 조회할 수 없다. */
+    private final Semaphore orderSlots;
     private final OrderFlow orders;
     private final AccountingFlow accounting;
     private final HistoryStore history;
 
-    private HttpApi(HttpServer server, ExecutorService threads, OrderFlow orders, AccountingFlow accounting,
+    private HttpApi(HttpServer server, int threadCount, OrderFlow orders, AccountingFlow accounting,
                     HistoryStore history) {
         this.server = server;
-        this.threads = threads;
+        this.threads = Executors.newFixedThreadPool(threadCount);
+        this.orderSlots = new Semaphore(threadCount - THREADS_FOR_OTHERS);
         this.orders = orders;
         this.accounting = accounting;
         this.history = history;
@@ -84,7 +91,7 @@ public final class HttpApi {
         } catch (IOException e) {
             throw new IOException("HTTP 포트를 열 수 없습니다: " + port, e);
         }
-        HttpApi api = new HttpApi(server, Executors.newFixedThreadPool(threadCount), orders, accounting, history);
+        HttpApi api = new HttpApi(server, threadCount, orders, accounting, history);
         server.setExecutor(api.threads);
         server.createContext("/", api::handle);
         server.start();
@@ -172,7 +179,15 @@ public final class HttpApi {
         if (force.isEmpty()) {
             return rejected(400, txId, "INVALID_PARAMETER", "force는 true나 false만 쓸 수 있습니다.");
         }
-        return toResponse(orders.receive(body, force.get()));
+        if (!orderSlots.tryAcquire()) {
+            return rejected(503, txId, "ORDER_BUSY",
+                    "먼저 온 주문을 처리하고 있어 이 요청은 처리하지 않았습니다. 잠시 뒤 같은 XML을 다시 보내세요.");
+        }
+        try {
+            return toResponse(orders.receive(body, force.get()));
+        } finally {
+            orderSlots.release();
+        }
     }
 
     /** 값이 잘못됐거나 여러 번 나오면 빈 값. force=true는 새로 저장하게 하므로 추측하지 않는다. */

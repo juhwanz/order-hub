@@ -78,6 +78,9 @@ class HttpApiTest {
     /** build.gradle이 테스트에서만 짧게 줄인다. */
     private static final int BODY_SECONDS = Integer.getInteger("sun.net.httpserver.maxReqTime", 30);
 
+    /** 기본 설정과 같다. 두 개는 회계 요청과 이력 조회에 남겨 주문은 네 개까지 함께 받는다. */
+    private static final int THREADS = 6;
+
     private static final AccountingFileSender UPLOADED = (fileName, content) -> {
     };
 
@@ -288,6 +291,50 @@ class HttpApiTest {
         assertEquals(2, savedOrders().size());
     }
 
+    /** 주문은 한 줄로 기다리므로 막지 않으면 스레드를 모두 차지해, 원인을 찾을 이력 조회까지 끊긴다. */
+    @Test
+    void 주문_DB가_멈춘_동안_주문이_겹쳐도_이력_조회와_회계_요청에_답한다() throws Exception {
+        CountDownLatch resume = new CountDownLatch(1);
+        serve(new OrderFlow(() -> {
+            await(resume);
+            return openStore();
+        }, history));
+        List<byte[]> bodies = new ArrayList<>();
+        List<CompletableFuture<HttpResponse<String>>> futures = new ArrayList<>();
+        try {
+            for (int i = 0; i < THREADS; i++) {
+                bodies.add((HONG + item("U1", "I" + i)).getBytes(MS949));
+                futures.add(client.sendAsync(orders(bodies.get(i)), BodyHandlers.ofString()));
+            }
+            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            while (futures.stream().filter(CompletableFuture::isDone).count() < 2 && System.nanoTime() < deadline) {
+                sleep(Duration.ofMillis(20));
+            }
+
+            assertEquals(200, client.sendAsync(HttpRequest.newBuilder(
+                    uri("/history?result=FAIL&date=" + today())).build(), BodyHandlers.ofString())
+                    .get(10, TimeUnit.SECONDS).statusCode());
+            assertEquals(200, client.sendAsync(HttpRequest.newBuilder(uri("/accounting-files"))
+                    .POST(BodyPublishers.noBody()).build(), BodyHandlers.ofString())
+                    .get(10, TimeUnit.SECONDS).statusCode());
+            assertEquals(2, futures.stream().filter(CompletableFuture::isDone).count());
+        } finally {
+            resume.countDown();
+        }
+
+        int busy = 0;
+        for (int i = 0; i < THREADS; i++) {
+            HttpResponse<String> response = futures.get(i).get(30, TimeUnit.SECONDS);
+            if (response.statusCode() != 201) {
+                assertError(503, "ORDER_BUSY", response);
+                assertEquals(201, post("/orders", bodies.get(i)).statusCode());
+                busy++;
+            }
+        }
+        assertEquals(2, busy);
+        assertEquals(THREADS, savedOrders().size());
+    }
+
     // 회계 파일
 
     @Test
@@ -340,7 +387,7 @@ class HttpApiTest {
         assertFalse(unexpected.body().contains("밖으로"), unexpected.body());
     }
 
-    /** 스레드는 4개다. 회계 요청이 몇 개 겹쳐도 하나만 차지해야 주문을 받을 수 있다. */
+    /** 회계 요청이 몇 개 겹쳐도 하나만 차지해야 주문을 받을 수 있다. */
     @Test
     void FTP가_멈춘_동안_회계_요청이_겹쳐도_주문은_바로_받는다() throws Exception {
         post("/orders", TWO_ITEMS);
@@ -356,7 +403,7 @@ class HttpApiTest {
         try {
             await(uploading);
             List<CompletableFuture<HttpResponse<String>>> others = new ArrayList<>();
-            for (int i = 0; i < 4; i++) {
+            for (int i = 0; i < THREADS; i++) {
                 others.add(client.sendAsync(accounting, BodyHandlers.ofString()));
             }
             for (CompletableFuture<HttpResponse<String>> other : others) {
@@ -592,7 +639,7 @@ class HttpApiTest {
         if (api != null) {
             api.close(SHUTDOWN_LIMIT);
         }
-        api = HttpApi.start(0, 4, orders, accounting, queried);
+        api = HttpApi.start(0, THREADS, orders, accounting, queried);
     }
 
     private static OrderStore openStore() throws StoreException {

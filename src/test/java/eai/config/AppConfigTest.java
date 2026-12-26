@@ -87,7 +87,7 @@ class AppConfigTest {
 
         AppConfig config = AppConfig.load(NO_ARGS, dir);
 
-        assertEquals(new AppConfig.Server(8080, 4), config.server());
+        assertEquals(new AppConfig.Server(8080, 6), config.server());
         assertEquals(Duration.ofMinutes(5), config.shipmentInterval());
         assertEquals(3, config.ftp().attempts());
         assertEquals(new AppConfig.Timeouts(Duration.ofSeconds(10), Duration.ofSeconds(30)), config.timeouts());
@@ -110,14 +110,14 @@ class AppConfigTest {
         assertFalse(message.contains("secret"), message);
     }
 
-    /** 스레드가 하나면 FTP가 멈춘 동안 회계 요청 하나 때문에 주문을 받지 못한다. */
+    /** 회계 요청과 이력 조회에 하나씩 남겨 두고도 주문을 받을 스레드가 있어야 한다. */
     @Test
-    void HTTP_스레드는_2개_이상이어야_한다() throws Exception {
-        writeLocal(VALID + "server.threads=1\n");
+    void HTTP_스레드는_3개_이상이어야_한다() throws Exception {
+        writeLocal(VALID + "server.threads=2\n");
         assertTrue(loadError(NO_ARGS).contains("server.threads"));
 
-        writeLocal(VALID + "server.threads=2\n");
-        assertEquals(2, AppConfig.load(NO_ARGS, dir).server().threads());
+        writeLocal(VALID + "server.threads=3\n");
+        assertEquals(3, AppConfig.load(NO_ARGS, dir).server().threads());
     }
 
     @Test

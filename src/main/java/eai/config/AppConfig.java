@@ -56,7 +56,7 @@ public record AppConfig(
                 profile,
                 new Server(
                         settings.port("server.port", 8080),
-                        settings.intAtLeast(2, "server.threads", 4)),
+                        settings.intAtLeast(3, "server.threads", 6)),
                 new Applicant(
                         settings.required("applicant.key"),
                         settings.required("applicant.name")),

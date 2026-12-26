@@ -36,6 +36,7 @@
 | 500 | `RESULT_UNKNOWN` | 이번이나 이전 시도에서 저장됐는지 알 수 없음. 메시지에 예약한 번호 범위를 넣는다. 같은 XML을 다시 보낸다 |
 | 500 | `HISTORY_MISMATCH` | 이력과 `ORDER_TB`가 맞지 않아 저장하지 않음. 사람이 확인한다 |
 | 503 | `HISTORY_UNAVAILABLE` | 이전 요청을 확인하거나 시작 이력 또는 번호 예약을 남길 수 없어 처리하지 않음. 같은 XML을 다시 보낸다 |
+| 503 | `ORDER_BUSY` | 먼저 온 주문이 밀려 있어 처리하지 않음. 잠시 뒤 같은 XML을 다시 보낸다 |
 
 오류 응답에도 `excluded`, `previousTxId`, `orderIds`는 표에 적힌 경우에만 있다. `excluded`의 `userId`와 `itemId`는 알 수 없으면 `null`이다. 409의 `excluded`는 본문을 다시 검증한 결과다. 저장한 뒤 검증 코드가 바뀌어 본문을 읽을 수 없으면 비워 두고, 메시지로 이력을 확인하라고 알린다. `force`를 두 번 적으면 `INVALID_PARAMETER`다.
 

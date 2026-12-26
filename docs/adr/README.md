@@ -18,7 +18,8 @@
 | [0014](0014-reserve-order-ids.md) | 주문 번호를 먼저 예약하고 같은 XML에는 같은 번호를 쓴다 | 승인 |
 | [0015](0015-write-history-together.md) | 함께 남길 이력은 모아서 디스크에 한 번 쓴다 | 승인 |
 | [0016](0016-reject-doubtful-body.md) | 온전한지 의심스러운 본문은 전체를 거부한다 | 승인 |
-| [0017](0017-reject-overlapping-accounting.md) | 처리 중에 온 회계 요청은 기다리게 하지 않고 거절한다 | 승인 |
+| [0017](0017-reject-overlapping-accounting.md) | 처리 중에 온 회계 요청은 기다리게 하지 않고 거절한다 | 승인. 스레드 최솟값만 대체됨 (ADR-0018) |
+| [0018](0018-limit-waiting-orders.md) | 기다리는 주문 요청의 수를 제한한다 | 승인 |
 
 ## 작성 규칙
 
