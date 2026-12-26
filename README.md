@@ -24,7 +24,7 @@
 
 ## 실행 방법
 
-JDK 21이 필요하다. macOS에서 여러 버전을 쓴다면 먼저 버전을 지정한다.
+JDK 21이 필요하다. 명령은 모두 저장소 폴더에서 실행한다. macOS에서 여러 버전을 쓴다면 먼저 버전을 지정한다.
 
 ```bash
 export JAVA_HOME=$(/usr/libexec/java_home -v 21)
@@ -33,9 +33,10 @@ export JAVA_HOME=$(/usr/libexec/java_home -v 21)
 ```bash
 ./gradlew test                                   # 테스트
 ./gradlew build                                  # JAR 생성
-./gradlew runLocal                               # 로컬 DB와 테스트용 FTP를 준비하고 실행
-java -Xmx512m -XX:+ExitOnOutOfMemoryError -jar build/libs/order-hub.jar   # 로컬 설정으로 실행
+./gradlew runLocal                               # 로컬 DB와 테스트용 FTP를 준비하고 실행. 끝낼 때는 Ctrl+C
 ```
+
+Windows에서는 명령 프롬프트(cmd)에서 `./gradlew` 대신 `gradlew.bat`을 쓴다. 개발과 확인은 macOS에서 했다.
 
 ### 세 흐름을 차례로 확인하기
 
@@ -59,12 +60,16 @@ curl -X POST http://127.0.0.1:8080/accounting-files
 
 ```bash
 curl http://127.0.0.1:8080/orders/A001/history
-curl 'http://127.0.0.1:8080/history?result=FAIL&date=2026-12-25'
+curl "http://127.0.0.1:8080/history?result=FAIL&date=2026-12-26"
 ```
 
 ### JAR로 실행할 때
 
-테이블이 있어야 하므로 `runLocal`을 먼저 한 번 실행한다. 회계 파일은 올릴 수 없다. 테스트용 FTP는 `runLocal`이 켜고, `runLocal`을 끝내면 올린 파일과 함께 사라진다. JAR만 켜고 회계 파일을 요청하면 502 `FTP_UPLOAD_FAILED`가 나온다. 주문 저장, 배송 전달, 이력 조회는 그대로 된다.
+```bash
+java -Xmx512m -XX:+ExitOnOutOfMemoryError -jar build/libs/order-hub.jar
+```
+
+테이블이 있어야 하므로 `runLocal`을 먼저 한 번 실행했다가 끝낸다. 둘을 함께 켤 수는 없다. 회계 파일은 올릴 수 없다. 테스트용 FTP는 `runLocal`이 켜고, `runLocal`을 끝내면 올린 파일과 함께 사라진다. JAR만 켜고 회계 파일을 요청하면 502 `FTP_UPLOAD_FAILED`가 나온다. 주문 저장, 배송 전달, 이력 조회는 그대로 된다.
 
 JAR의 두 옵션을 빼지 않는다. 메모리가 부족해진 프로그램이 어중간하게 살아 있지 않고 바로 끝나게 한다. 이유는 [상세 설계](docs/detailed-design.md#메모리)에 있다.
 
