@@ -37,20 +37,34 @@ export JAVA_HOME=$(/usr/libexec/java_home -v 21)
 java -Xmx512m -XX:+ExitOnOutOfMemoryError -jar build/libs/order-hub.jar   # 로컬 설정으로 실행
 ```
 
-`runLocal`을 실행한 채 다른 터미널에서 가짜 주문을 보낸다. 이 파일은 로컬에서만 쓴다. 제공 환경에는 보내지 않는다. `-d`는 줄바꿈을 없애므로 `--data-binary`를 쓴다.
+### 세 흐름을 차례로 확인하기
+
+`runLocal`을 실행한 채 다른 터미널에서 진행한다. 배송을 5분 기다리지 않으려면 `runLocal`을 켜기 전에 `config/local.properties`의 `shipment.interval.seconds`를 `5`로 줄이고, 확인이 끝나면 되돌린다.
+
+**1. 주문 저장(IF-01)**: 가짜 주문을 보낸다. 처음 보내면 201과 `savedCount` 63, 제외된 상품 7건이 나온다. 이 파일은 로컬에서만 쓴다. 제공 환경에는 보내지 않는다. `-d`는 줄바꿈을 없애므로 `--data-binary`를 쓴다.
 
 ```bash
 curl --data-binary @data/local/sample-orders.xml http://127.0.0.1:8080/orders
 ```
 
-보낸 주문은 다음 배송 주기(기본 5분)에 운송 DB로 전달된다. 프로그램을 다시 시작하면 바로 전달된다. JAR로 실행할 때는 테이블이 있어야 하므로 `runLocal`을 먼저 한 번 실행한다.
+**2. 배송 전달(IF-03)**: 요청하지 않아도 다음 배송 주기(기본 5분)에 운송 DB로 전달된다. 프로그램을 다시 시작하면 바로 전달된다.
 
-처리 이력은 주문별, 날짜별로 조회한다. 날짜는 보낸 날로 바꾼다.
+**3. 회계 전달(IF-02)**: 회계 파일을 요청한다. 201과 파일명, 주문 건수가 나온다.
+
+```bash
+curl -X POST http://127.0.0.1:8080/accounting-files
+```
+
+**4. 이력 조회**: 위의 단계가 남았는지 주문별, 날짜별로 본다. 주문 번호는 1번 응답에 나온 것으로, 날짜는 보낸 날로 바꾼다.
 
 ```bash
 curl http://127.0.0.1:8080/orders/A001/history
 curl 'http://127.0.0.1:8080/history?result=FAIL&date=2026-12-25'
 ```
+
+### JAR로 실행할 때
+
+테이블이 있어야 하므로 `runLocal`을 먼저 한 번 실행한다. 회계 파일은 올릴 수 없다. 테스트용 FTP는 `runLocal`이 켜고, `runLocal`을 끝내면 올린 파일과 함께 사라진다. JAR만 켜고 회계 파일을 요청하면 502 `FTP_UPLOAD_FAILED`가 나온다. 주문 저장, 배송 전달, 이력 조회는 그대로 된다.
 
 JAR의 두 옵션을 빼지 않는다. 메모리가 부족해진 프로그램이 어중간하게 살아 있지 않고 바로 끝나게 한다. 이유는 [상세 설계](docs/detailed-design.md#메모리)에 있다.
 
