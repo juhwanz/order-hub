@@ -11,6 +11,7 @@ import eai.history.Reservation;
 import eai.model.Order;
 import eai.model.OrderContent;
 import eai.transform.AssembledOrders;
+import eai.transform.AssembledOrders.Excluded;
 import eai.transform.InvalidXmlException;
 import eai.transform.OrderAssembler;
 import eai.transform.OrderIdSequence;
@@ -78,13 +79,29 @@ public final class OrderFlow {
             return historyUnavailable(txId, e);
         }
         if (previous.isPresent() && previous.get().finished() && !force) {
-            Reservation done = previous.get();
-            recordOrLog(List.of(HistoryEntry.now(txId, Step.RECEIVE, Result.SKIP, null, bodyHash,
-                    "이미 저장이 끝난 XML입니다. 이전 거래 ID: " + done.txId())));
-            return OrderResult.duplicate(txId,
-                    OrderIdSequence.between(done.firstOrderId(), done.lastOrderId()), done.txId());
+            return duplicate(txId, body, bodyHash, previous.get());
         }
         return validateAndSave(txId, body, bodyHash, previous.filter(reservation -> !reservation.finished()), force);
+    }
+
+    /**
+     * 첫 응답을 받지 못해 다시 보낸 쪽은 제외된 상품이 있었는지 모른다. 기존 번호만 주면 모두 저장된 줄 안다.
+     * 본문이 같으면 검증 결과도 같으므로 다시 읽어 알려 준다.
+     */
+    private OrderResult duplicate(String txId, byte[] body, String bodyHash, Reservation done) {
+        String message = "이미 저장이 끝난 XML입니다.";
+        recordOrLog(List.of(HistoryEntry.now(txId, Step.RECEIVE, Result.SKIP, null, bodyHash,
+                message + " 이전 거래 ID: " + done.txId())));
+        List<Excluded> excluded = List.of();
+        try {
+            excluded = OrderAssembler.assemble(OrderXmlParser.parse(body)).excluded();
+        } catch (InvalidXmlException e) {
+            // 저장한 뒤 검증 코드가 바뀐 경우다. 저장된 것은 확실하므로 번호는 그대로 알려 준다.
+            LOG.warning(txId + " IF-01 저장이 끝난 XML을 다시 읽지 못했습니다. " + e.getMessage());
+            message += " 제외된 상품이 있었는지는 이전 거래 ID의 VALIDATE 이력에서 확인하세요.";
+        }
+        return OrderResult.duplicate(txId, OrderIdSequence.between(done.firstOrderId(), done.lastOrderId()),
+                excluded, done.txId(), message);
     }
 
     /**

@@ -285,6 +285,7 @@ public final class HttpApi {
         if (result.code() == Code.DUPLICATE_REQUEST) {
             response.body().put("previousTxId", result.previousTxId());
             response.body().put("orderIds", result.orderIds());
+            response.body().put("excluded", result.excluded());
         }
         return response;
     }

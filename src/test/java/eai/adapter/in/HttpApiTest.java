@@ -190,6 +190,18 @@ class HttpApiTest {
         assertEquals("U9", json(response).get("excluded").get(0).get("userId").asText());
     }
 
+    @Test
+    void 저장이_끝난_XML을_다시_보내면_409에도_제외_목록이_있다() throws Exception {
+        String xml = HONG + item("U1", "I1") + item("U9", "I2");
+        JsonNode first = json(post("/orders", xml)).get("excluded");
+
+        HttpResponse<String> again = post("/orders", xml);
+
+        assertError(409, "DUPLICATE_REQUEST", again);
+        assertEquals(1, first.size());
+        assertEquals(first, json(again).get("excluded"));
+    }
+
     @ParameterizedTest
     @EnumSource(value = Step.class, names = {"RECEIVE", "RESERVE_ID"})
     void 시작_이력이나_번호_예약을_남기지_못하면_503이고_저장하지_않는다(Step step) throws Exception {

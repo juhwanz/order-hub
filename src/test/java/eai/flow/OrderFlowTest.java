@@ -118,6 +118,34 @@ class OrderFlowTest {
         assertEquals(1, count(Step.RECEIVE, Result.SKIP));
     }
 
+    /** 첫 응답을 못 받은 쪽은 제외된 상품이 있었다는 것을 이 응답에서만 알 수 있다. */
+    @Test
+    void 저장이_끝난_XML을_다시_보내도_제외된_상품을_알려_준다() throws Exception {
+        byte[] body = xml(HONG + item("U1", "I1") + item("U9", "I2"));
+        OrderResult first = flow.receive(body, false);
+        OrderResult second = flow.receive(body, false);
+
+        assertEquals(Code.DUPLICATE_REQUEST, second.code());
+        assertEquals(List.of(new Excluded("U9", "I2", "주문자 정보가 없습니다.")), second.excluded());
+        assertEquals(first.excluded(), second.excluded());
+        assertEquals(1, count(Step.VALIDATE, Result.FAIL));
+    }
+
+    /** 저장한 뒤에 검증 코드가 바뀐 경우다. 제외된 상품이 없었다고 잘못 알리면 안 된다. */
+    @Test
+    void 저장이_끝난_XML을_더는_읽지_못해도_기존_번호를_주고_제외_목록은_모른다고_알린다() throws Exception {
+        byte[] unreadable = xml(HONG + "<ITEM>");
+        history.record(HistoryEntry.now("old-tx", Step.RECEIVE, Result.SUCCESS, null, sha256(unreadable), null));
+        history.record(HistoryEntry.now("old-tx", Step.RESERVE_ID, Result.SUCCESS, null, "A001~A002", null));
+        history.record(HistoryEntry.now("old-tx", Step.SAVE_ORDER, Result.SUCCESS, null, "A001~A002", null));
+
+        OrderResult result = flow.receive(unreadable, false);
+
+        assertEquals(Code.DUPLICATE_REQUEST, result.code());
+        assertEquals(List.of("A001", "A002"), result.orderIds());
+        assertTrue(result.message().contains("제외된 상품"), result.message());
+    }
+
     @Test
     void 저장이_끝난_XML도_force면_새_번호로_저장한다() throws Exception {
         flow.receive(TWO_ITEMS, false);
