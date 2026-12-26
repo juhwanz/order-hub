@@ -11,6 +11,7 @@ import eai.model.Order;
 import eai.model.Shipment;
 import eai.transform.ShipmentMapper;
 
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -19,6 +20,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import java.util.stream.Collectors;
 
 /**
  * IF-03 배송 전달. 배송을 먼저 저장하고 주문의 STATUS를 나중에 바꾼다.
@@ -44,6 +46,8 @@ public final class ShipmentFlow {
      * 그러지 않으면 행이 잠긴 주문 하나가 매번 시간을 넘겨 뒤의 주문이 계속 밀린다.
      */
     private final Set<String> postponed = new HashSet<>();
+    /** 아직 전달하지 못한 주문에 이미 남긴 이력. 계속 실패하는 주문이 실행할 때마다 같은 이력을 쌓지 않게 한다. */
+    private final Set<HistoryEntry> recorded = new HashSet<>();
 
     public ShipmentFlow(
             StoreFactory<OrderStore> orderStores, StoreFactory<ShipmentStore> shipmentStores, HistoryStore history) {
@@ -83,7 +87,9 @@ public final class ShipmentFlow {
     }
 
     private List<Order> postponedLast(List<Order> received) {
-        postponed.retainAll(received.stream().map(Order::orderId).toList());
+        Set<String> receivedIds = received.stream().map(Order::orderId).collect(Collectors.toSet());
+        postponed.retainAll(receivedIds);
+        recorded.removeIf(entry -> !receivedIds.contains(entry.orderId()));
         List<Order> sorted = new ArrayList<>(received);
         // false가 true보다 앞이고, 같은 값끼리는 원래 순서가 유지된다.
         sorted.sort(Comparator.comparing(order -> postponed.contains(order.orderId())));
@@ -145,11 +151,24 @@ public final class ShipmentFlow {
 
     /** 다음 실행은 이력이 아니라 STATUS를 보고 정한다. 이력을 남기지 못해도 배송은 계속 전달한다. */
     private void record(HistoryEntry entry) {
+        boolean repeatable = entry.orderId() != null && entry.result() != Result.SUCCESS;
+        if (repeatable && recorded.contains(withoutRun(entry))) {
+            return;
+        }
         try {
             history.record(entry);
+            if (repeatable) {
+                recorded.add(withoutRun(entry));
+            }
         } catch (HistoryException | RuntimeException e) {
             LOG.log(Level.SEVERE, "%s IF-03 이력을 남기지 못했습니다. %s %s / %s".formatted(
                     entry.txId(), entry.orderId(), entry.step(), entry.result()), e);
         }
+    }
+
+    /** 거래 ID와 시각을 빼고 날짜만 남긴다. 같은 날의 같은 기록이면 서로 같다. 날짜별 조회에는 날마다 한 번 나와야 한다. */
+    static HistoryEntry withoutRun(HistoryEntry entry) {
+        return new HistoryEntry("", entry.step(), entry.result(), entry.orderId(), entry.refValue(), entry.message(),
+                entry.createdAt().truncatedTo(ChronoUnit.DAYS));
     }
 }

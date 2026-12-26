@@ -7,6 +7,7 @@ import eai.flow.StoreException.Kind;
 import eai.history.H2HistoryStore;
 import eai.history.HistoryEntry;
 import eai.history.HistoryEntry.Result;
+import eai.history.HistoryEntry.Step;
 import eai.history.HistoryException;
 import eai.history.WrappedHistory;
 import eai.local.LocalTables;
@@ -24,6 +25,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -38,6 +40,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** docs/testing.md의 IF-03 항목. 주문 DB와 운송 DB를 서로 다른 H2 DB로 두고, 오류만 끼워 넣는다. */
@@ -303,6 +306,49 @@ class ShipmentFlowTest {
     }
 
     @Test
+    void 계속_실패하는_주문의_같은_이력은_하루에_한_번만_남긴다() throws Exception {
+        saveOrders("A001");
+        insertShipment("A001", KEY, "item-A001", "다른 주소");
+
+        for (int i = 0; i < 3; i++) {
+            flow.deliver();
+        }
+        assertEquals(List.of("SAVE_SHIPMENT/FAIL"), steps("A001"));
+
+        // 원인이 달라지면 새로 남긴다.
+        insertedShipmentHasOtherItem("A001");
+        flow.deliver();
+        assertEquals(List.of("SAVE_SHIPMENT/FAIL", "SAVE_SHIPMENT/FAIL"), steps("A001"));
+
+        LocalDateTime noon = LocalDateTime.of(2026, 12, 24, 12, 0);
+        assertEquals(ShipmentFlow.withoutRun(failure("tx-1", noon)), ShipmentFlow.withoutRun(failure("tx-2", noon.plusHours(11))));
+        assertNotEquals(ShipmentFlow.withoutRun(failure("tx-1", noon)), ShipmentFlow.withoutRun(failure("tx-1", noon.plusHours(12))));
+    }
+
+    @Test
+    void 남기지_못한_실패_이력은_다음_실행에서_다시_남긴다() throws Exception {
+        saveOrders("A001");
+        insertShipment("A001", KEY, "item-A001", "다른 주소");
+        boolean[] broken = {true};
+        ShipmentFlow sameProgram = new ShipmentFlow(ShipmentFlowTest::openOrders, ShipmentFlowTest::openShipments,
+                new WrappedHistory(history) {
+                    @Override
+                    public void recordAll(List<HistoryEntry> entries) throws HistoryException {
+                        if (broken[0]) {
+                            throw new HistoryException("만든 오류", null);
+                        }
+                        super.recordAll(entries);
+                    }
+                });
+
+        sameProgram.deliver();
+        assertEquals(List.of(), steps("A001"));
+        broken[0] = false;
+        sameProgram.deliver();
+        assertEquals(List.of("SAVE_SHIPMENT/FAIL"), steps("A001"));
+    }
+
+    @Test
     void 이력을_남기지_못해도_배송은_전달한다() throws Exception {
         saveOrders("A001", "A002");
         new ShipmentFlow(ShipmentFlowTest::openOrders, ShipmentFlowTest::openShipments, new WrappedHistory(history) {
@@ -382,6 +428,19 @@ class ShipmentFlowTest {
             statement.setString(5, address);
             statement.executeUpdate();
         }
+    }
+
+    private void insertedShipmentHasOtherItem(String id) throws SQLException {
+        try (PreparedStatement statement = shipmentDb.prepareStatement(
+                "UPDATE SHIPMENT_TB SET ITEM_ID = 'other' WHERE SHIPMENT_ID = ? AND APPLICANT_KEY = ?")) {
+            statement.setString(1, id);
+            statement.setString(2, KEY);
+            assertEquals(1, statement.executeUpdate());
+        }
+    }
+
+    private static HistoryEntry failure(String txId, LocalDateTime createdAt) {
+        return new HistoryEntry(txId, Step.SAVE_SHIPMENT, Result.FAIL, "A001", null, "만든 오류", createdAt);
     }
 
     private List<String> statuses(String key) throws SQLException {
